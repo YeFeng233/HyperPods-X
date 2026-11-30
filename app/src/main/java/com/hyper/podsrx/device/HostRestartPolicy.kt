@@ -14,6 +14,7 @@ internal object HostRestartPolicy {
         Host("com.android.settings", R.string.host_settings),
         Host("com.android.systemui", R.string.host_system_ui),
         Host("com.miui.securitycenter", R.string.host_security),
+        Host(HubWire.SOUND_SETTINGS, R.string.host_sound_settings),
     )
     private val auxiliary = setOf("com.milink.runtime", "com.milink.crossdeviceservice", "com.xiaomi.vtcamera")
 
@@ -22,6 +23,7 @@ internal object HostRestartPolicy {
         return hosts.any { it.pkg == pkg } && name.matches(Regex("[A-Za-z0-9_.:]+")) &&
         // Only the widget provider process of the security center is hooked.
             if (pkg == "com.miui.securitycenter") name == HostReloadPolicy.WIDGET_PROCESS
+            else if (pkg == HubWire.SOUND_SETTINGS) name == pkg
             else name == pkg || name.startsWith("${pkg}:") || pkg == "com.milink.service" && name in auxiliary
     }
 

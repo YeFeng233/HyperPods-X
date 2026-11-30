@@ -8,6 +8,7 @@ import android.os.Parcel;
 import com.hyper.podsrx.protocol.Battery;
 import com.hyper.podsrx.protocol.Reading;
 import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import org.junit.Test;
@@ -18,6 +19,14 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 36)
 public class HubBundlesTest {
+    @Test public void appTransactionsKeepTheirPublishedCodesAndRemainDistinct() {
+        assertEquals(7, HubWire.SET_ALIAS);
+        assertEquals(8, new HashSet<>(List.of(
+            HubWire.HELLO, HubWire.PUSH_CONTROL, HubWire.PUSH_KEYS, HubWire.REQUEST_POPUP,
+            HubWire.GET_STATE, HubWire.GET_DIAGNOSTICS, HubWire.SET_ALIAS, HubWire.LEAVE
+        )).size());
+    }
+
     /** Crosses a real parcel, as a transaction does. */
     private static Bundle parcel(Bundle in) {
         Parcel parcel = Parcel.obtain();
@@ -41,6 +50,17 @@ public class HubBundlesTest {
 
     @Test public void readingsSurviveTheTrip() {
         assertEquals(readings(), HubBundles.readings(parcel(HubBundles.readings(readings()))));
+    }
+
+    @Test public void aliasRequestCarriesTheTargetAndUnicodeName() {
+        HubBundles.Alias alias = new HubBundles.Alias("AA:BB:CC:DD:EE:FF", "测试 AirPods");
+        HubBundles.Alias read = HubBundles.Alias.from(parcel(alias.toBundle()));
+        assertEquals(alias.address, read.address);
+        assertEquals(alias.name, read.name);
+
+        HubBundles.Alias missing = HubBundles.Alias.from(new Bundle());
+        assertEquals("", missing.address);
+        assertEquals("", missing.name);
     }
 
     @Test public void batteriesKeepUnknownLevelsAndDisconnects() {
@@ -94,6 +114,26 @@ public class HubBundlesTest {
         assertEquals(HubWire.VERSION, read.version);
         assertSame(callback, read.callback);
         assertEquals("AA:BB:CC:DD:EE:FF", read.address);
+    }
+
+    @Test public void lidPopupResultsSurviveTheTrip() {
+        for (int popup : new int[] {HubBundles.LID_POPUP_SILENT, HubBundles.LID_POPUP_NATIVE,
+                HubBundles.LID_POPUP_DESKTOP_CARD, HubBundles.LID_POPUP_NOTIFICATION}) {
+            Bundle read = parcel(HubBundles.lid(HubBundles.LID_EVENT_OPENED, popup));
+            assertEquals(HubBundles.LID_EVENT_OPENED, read.getInt("event"));
+            assertEquals(popup, HubBundles.lidPopup(read));
+            assertEquals(popup == HubBundles.LID_POPUP_NATIVE, read.getBoolean("nativeShown"));
+        }
+    }
+
+    @Test public void oldLidCallbackCannotAuthorizeADesktopCard() {
+        Bundle legacy = new Bundle();
+        legacy.putInt("event", HubBundles.LID_EVENT_OPENED);
+        assertEquals(HubBundles.LID_POPUP_SILENT, HubBundles.lidPopup(parcel(legacy)));
+        legacy.putBoolean("nativeShown", true);
+        assertEquals(HubBundles.LID_POPUP_NATIVE, HubBundles.lidPopup(parcel(legacy)));
+        legacy.putInt("popup", -1);
+        assertEquals(HubBundles.LID_POPUP_SILENT, HubBundles.lidPopup(parcel(legacy)));
     }
 
     @Test public void keysSurviveTheTrip() {

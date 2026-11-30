@@ -9,7 +9,7 @@ import io.github.libxposed.service.XposedServiceHelper
 object FrameworkBridge {
     internal val aosp get() = HubWire.isAosp(DeviceRepository.app)
     internal val scopePackages get() = if (aosp) listOf(HubWire.AOSP_HOST, HubWire.SETTINGS, HubWire.SYSTEM_UI)
-        else listOf(HubWire.SETTINGS, HubWire.SYSTEM_UI, HubWire.HOST, "com.milink.service", "com.miui.securitycenter")
+        else HostReloadPolicy.hosts
     @Volatile var service: XposedService? = null
         private set
     fun initialize() {
