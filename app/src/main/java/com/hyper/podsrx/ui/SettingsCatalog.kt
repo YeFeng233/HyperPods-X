@@ -163,6 +163,7 @@ internal object SettingsCatalog {
         SettingsSectionSpec("earbudControls", "功能设置", listOf("audio", "controls", "accessibility")),
         SettingsSectionSpec("popups", "弹窗与提醒", popupToggles.map(SettingsToggle::key)),
         SettingsSectionSpec("previews", null, listOf("islandPreview")),
+        moduleSection("systemIntegration"),
         SettingsSectionSpec("moduleInformation", null, listOf("diagnostics", "exportLogs", "about")),
     )
 

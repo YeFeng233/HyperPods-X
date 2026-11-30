@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hyper.podsrx.R
 import com.hyper.podsrx.device.*
 import com.hyper.podsrx.i18n.AppLanguage
@@ -25,7 +26,7 @@ import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal fun LazyListScope.miuixSettingsPageContent(
-    page: String, state: PodsState, onConnect: () -> Unit,
+    page: String, state: PodsState, onConnect: () -> Unit, onOverlay: () -> Unit,
     onSystemBluetooth: () -> Unit, navigate: (String) -> Unit, strings: Strings,
     floatingBottomBar: Boolean, glassBottomBar: Boolean,
 ) {
@@ -37,7 +38,7 @@ internal fun LazyListScope.miuixSettingsPageContent(
         page == "accessibility" -> accessibilitySettings(state, navigate)
         page == "spatial" -> spatialSettings(state, strings)
         page == "equalizer" -> equalizerSettings(state)
-        page == "module" -> moduleSettings(state, navigate, floatingBottomBar, glassBottomBar)
+        page == "module" -> moduleSettings(state, onOverlay, onSystemBluetooth, navigate, floatingBottomBar, glassBottomBar)
         page == "connection" -> connectionPage(state, strings, onConnect, onSystemBluetooth)
         page == "diagnostics" -> diagnosticsSettings(state, strings)
         page == "licenses" -> licenseSettings()
@@ -248,7 +249,8 @@ private fun LazyListScope.callChoices(state: PodsState, action: String) {
 }
 
 private fun LazyListScope.moduleSettings(
-    state: PodsState, navigate: (String) -> Unit, floatingBottomBar: Boolean, glassBottomBar: Boolean,
+    state: PodsState, onOverlay: () -> Unit, onSystemBluetooth: () -> Unit,
+    navigate: (String) -> Unit, floatingBottomBar: Boolean, glassBottomBar: Boolean,
 ) {
     SettingsCatalog.tabbedModuleSections.forEach { section ->
         val items = if (section.key == "appearance") listOf("style", "floatingBottomBar", "glassBottomBar", "language")
@@ -296,6 +298,16 @@ private fun LazyListScope.moduleSettings(
                         onSelectedIndexChange = { setAppLanguage(context, AppLanguage.entries[it]) })
                 }
                 "islandPreview" -> RowItem(SettingsCatalog.moduleLabel(key)) { PodsService.previewIsland() }
+                "nativeScope" -> RowItem(strings(R.string.enable_system_integration), strings(R.string.native_scope_description)) {
+                    FrameworkBridge.requestNativeScope()
+                }
+                "restartHosts" -> {
+                    val restart by HostRestartCoordinator.state.collectAsStateWithLifecycle()
+                    RowItem(strings(if (restart.running) R.string.restarting_scopes else R.string.restart_scopes),
+                        restart.message.resolve(strings), enabled = !restart.running, action = HostRestartCoordinator::restart)
+                }
+                "overlayPermission" -> RowItem(strings(R.string.allow_overlay), action = onOverlay)
+                "bluetoothSettings" -> RowItem(strings(R.string.system_bluetooth_settings), action = onSystemBluetooth)
                 "exportLogs" -> {
                     val logExport = LocalLogExport.current
                     RowItem(if (logExport.busy) "正在导出日志…" else SettingsCatalog.moduleLabel(key), logExport.status,
