@@ -23,6 +23,11 @@ def sha256(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def apply_git_patch(library, patch):
+    source = patch.read_text(encoding="utf-8").encode("utf-8")
+    subprocess.run(["git", "-C", str(library), "apply", "-"], input=source, check=True)
+
+
 def prepare(with_fonts):
     library = ROOT / ".reference/Glasmio"
     if not library.exists():
@@ -39,10 +44,10 @@ def prepare(with_fonts):
         tab_bar.write_text(tab_source.replace(legacy_clip, geometry), encoding="utf-8")
     lens = library / "glasmio-glass/src/main/java/io/github/neoruaa/glasmio/glass/NativeControlLens.kt"
     if "val fieldPlane = if (tab && !fullyResting" in lens.read_text(encoding="utf-8"):
-        git("-C", library, "apply", ROOT / "scripts/glasmio-tab-lens.patch")
+        apply_git_patch(library, ROOT / "scripts/glasmio-tab-lens.patch")
     adaptive = library / "glasmio-ui/src/main/java/io/github/neoruaa/glasmio/ui/GlasmioAdaptiveSlider.kt"
     if "glassTrack: Boolean = false" not in adaptive.read_text(encoding="utf-8"):
-        git("-C", library, "apply", ROOT / "scripts/glasmio-listening-glass.patch")
+        apply_git_patch(library, ROOT / "scripts/glasmio-listening-glass.patch")
     print("Glasmio " + GLASMIO_COMMIT)
     properties = ROOT / "local.properties"
     text = properties.read_text(encoding="utf-8") if properties.exists() else ""

@@ -14,6 +14,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hyper.podsrx.BuildConfig
 import com.hyper.podsrx.R
 import com.hyper.podsrx.device.*
@@ -34,12 +35,13 @@ internal fun LazyListScope.iosPageContent(
     strings: Strings,
     navigate: (String) -> Unit,
     onConnect: () -> Unit,
+    onOverlay: () -> Unit,
     onSystemBluetooth: () -> Unit,
 ) {
     when {
         page == "device" -> iosDevicePage(state, strings, navigate, onConnect)
         page == "connection" -> connectionPage(state, strings, onConnect, onSystemBluetooth)
-        page == "module" -> moduleSettings(state, strings, navigate)
+        page == "module" -> moduleSettings(state, strings, navigate, onOverlay, onSystemBluetooth)
         page == "audio" -> audioSettings(state, strings, navigate, onSystemBluetooth)
         page == "controls" -> gestureSettings(state, strings, navigate)
         page == "accessibility" -> accessibilitySettings(state, strings, navigate)
@@ -108,7 +110,10 @@ private fun LazyListScope.connectionPage(
 
 private val ColorStop = androidx.compose.ui.graphics.Color(0xffd95151)
 
-private fun LazyListScope.moduleSettings(state: PodsState, strings: Strings, navigate: (String) -> Unit) {
+private fun LazyListScope.moduleSettings(
+    state: PodsState, strings: Strings, navigate: (String) -> Unit,
+    onOverlay: () -> Unit, onSystemBluetooth: () -> Unit,
+) {
     SettingsCatalog.tabbedModuleSections.forEach { section ->
         val keys = section.items.filter {
             when (it) {
@@ -121,6 +126,7 @@ private fun LazyListScope.moduleSettings(state: PodsState, strings: Strings, nav
             "appearance" -> strings(R.string.appearance)
             "earbudControls" -> strings(R.string.feature_settings)
             "popups" -> strings(R.string.popups_and_alerts)
+            "systemIntegration" -> strings(R.string.connection_and_system)
             else -> null
         }
         iosGroup(section.key, title) {
@@ -155,6 +161,25 @@ private fun LazyListScope.moduleSettings(state: PodsState, strings: Strings, nav
                     "islandPreview" -> GlasmioListRow(
                         strings(R.string.preview_island),
                         showTopSeparator = separator, onClick = PodsService::previewIsland, showDisclosure = false,
+                    )
+                    "nativeScope" -> GlasmioListRow(
+                        strings(R.string.enable_system_integration), subtitle = strings(R.string.native_scope_description),
+                        showTopSeparator = separator, onClick = FrameworkBridge::requestNativeScope,
+                    )
+                    "restartHosts" -> {
+                        val restart by HostRestartCoordinator.state.collectAsStateWithLifecycle()
+                        GlasmioListRow(
+                            strings(if (restart.running) R.string.restarting_scopes else R.string.restart_scopes),
+                            subtitle = restart.message.resolve(strings).takeIf(String::isNotBlank),
+                            showTopSeparator = separator, enabled = !restart.running,
+                            onClick = HostRestartCoordinator::restart,
+                        )
+                    }
+                    "overlayPermission" -> GlasmioListRow(
+                        strings(R.string.allow_overlay), showTopSeparator = separator, onClick = onOverlay,
+                    )
+                    "bluetoothSettings" -> GlasmioListRow(
+                        strings(R.string.system_bluetooth_settings), showTopSeparator = separator, onClick = onSystemBluetooth,
                     )
                     "exportLogs" -> {
                         val export = LocalLogExport.current

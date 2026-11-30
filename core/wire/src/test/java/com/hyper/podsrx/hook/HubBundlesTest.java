@@ -43,6 +43,17 @@ public class HubBundlesTest {
         assertEquals(readings(), HubBundles.readings(parcel(HubBundles.readings(readings()))));
     }
 
+    @Test public void aliasRequestCarriesTheTargetAndUnicodeName() {
+        HubBundles.Alias alias = new HubBundles.Alias("AA:BB:CC:DD:EE:FF", "测试 AirPods");
+        HubBundles.Alias read = HubBundles.Alias.from(parcel(alias.toBundle()));
+        assertEquals(alias.address, read.address);
+        assertEquals(alias.name, read.name);
+
+        HubBundles.Alias missing = HubBundles.Alias.from(new Bundle());
+        assertEquals("", missing.address);
+        assertEquals("", missing.name);
+    }
+
     @Test public void batteriesKeepUnknownLevelsAndDisconnects() {
         List<Battery> batteries = List.of(new Battery(4, 90, false, true), new Battery(8, null, false, false));
         assertEquals(batteries, HubBundles.batteries(parcel(HubBundles.batteries(batteries))));
@@ -94,6 +105,26 @@ public class HubBundlesTest {
         assertEquals(HubWire.VERSION, read.version);
         assertSame(callback, read.callback);
         assertEquals("AA:BB:CC:DD:EE:FF", read.address);
+    }
+
+    @Test public void lidPopupResultsSurviveTheTrip() {
+        for (int popup : new int[] {HubBundles.LID_POPUP_SILENT, HubBundles.LID_POPUP_NATIVE,
+                HubBundles.LID_POPUP_DESKTOP_CARD, HubBundles.LID_POPUP_NOTIFICATION}) {
+            Bundle read = parcel(HubBundles.lid(HubBundles.LID_EVENT_OPENED, popup));
+            assertEquals(HubBundles.LID_EVENT_OPENED, read.getInt("event"));
+            assertEquals(popup, HubBundles.lidPopup(read));
+            assertEquals(popup == HubBundles.LID_POPUP_NATIVE, read.getBoolean("nativeShown"));
+        }
+    }
+
+    @Test public void oldLidCallbackCannotAuthorizeADesktopCard() {
+        Bundle legacy = new Bundle();
+        legacy.putInt("event", HubBundles.LID_EVENT_OPENED);
+        assertEquals(HubBundles.LID_POPUP_SILENT, HubBundles.lidPopup(parcel(legacy)));
+        legacy.putBoolean("nativeShown", true);
+        assertEquals(HubBundles.LID_POPUP_NATIVE, HubBundles.lidPopup(parcel(legacy)));
+        legacy.putInt("popup", -1);
+        assertEquals(HubBundles.LID_POPUP_SILENT, HubBundles.lidPopup(parcel(legacy)));
     }
 
     @Test public void keysSurviveTheTrip() {

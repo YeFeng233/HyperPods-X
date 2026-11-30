@@ -3,8 +3,10 @@ package com.hyper.podsrx.hook;
 import android.app.BroadcastOptions;
 import android.app.KeyguardManager;
 import android.app.PendingIntent;
+import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothStatusCodes;
 import android.bluetooth.le.ScanResult;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -23,6 +25,7 @@ import android.os.PowerManager;
 import android.os.RemoteException;
 import android.os.SystemClock;
 import com.hyper.podsrx.protocol.Battery;
+import com.hyper.podsrx.protocol.LidPresentation;
 import com.hyper.podsrx.protocol.BatteryAlert;
 import com.hyper.podsrx.protocol.BatteryAlerts;
 import com.hyper.podsrx.protocol.BatteryLedger;
@@ -57,6 +60,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     private final Handler main = new Handler(Looper.getMainLooper());
     private final int appUid;
     private final int milinkUid;
+    private final int soundSettingsUid;
     private final KeyVault keys;
     private final ScanEngine scan;
     private final AdvertisementParser parser = new AdvertisementParser();
@@ -110,8 +114,10 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             @Override public void onReceive(Context c, Intent intent) {
                 if (host.closed || !ReloadLifecycle.isActive() || !HubWire.CAPABILITIES.equals(intent.getAction())) return;
                 // Only the scoped hosts may report; any app could send this broadcast.
-                if (!host.mayRead(getSentFromUid())) return;
                 String process = intent.getStringExtra("process");
+                int sender = getSentFromUid();
+                boolean soundSettings = sender >= 0 && sender == host.soundSettingsUid && HubWire.SOUND_SETTINGS.equals(process);
+                if (!host.mayRead(sender) && !soundSettings) return;
                 Bundle results = intent.getBundleExtra("results");
                 if (process != null && !process.isEmpty() && results != null) host.capabilities.put(process, results);
             }
@@ -124,6 +130,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             DiagnosticLog.w(TAG, "ROM AACP channel guard unavailable", error);
         }
         instance = host;
+        host.widget.start();
         host.scan.start();
         host.sight();
         host.publish();
@@ -140,6 +147,10 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         try { milink = context.getPackageManager().getPackageUid("com.milink.service", 0); }
         catch (PackageManager.NameNotFoundException absent) { milink = -1; }
         milinkUid = milink;
+        int soundSettings;
+        try { soundSettings = context.getPackageManager().getPackageUid(HubWire.SOUND_SETTINGS, 0); }
+        catch (PackageManager.NameNotFoundException absent) { soundSettings = -1; }
+        soundSettingsUid = soundSettings;
         keys = new KeyVault(context);
         address = preferences.getString("address", "");
         if (address.isEmpty()) address = keys.address();
@@ -290,22 +301,50 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     }
 
     @Override public void opened() {
-        boolean shown = false;
-        boolean wanted = preferences.getBoolean("popup_enabled", true);
         boolean locked = context.getSystemService(KeyguardManager.class).isKeyguardLocked();
         boolean interactive = context.getSystemService(PowerManager.class).isInteractive();
-        boolean phoneInUse = appForeground() && interactive && !locked;
-        if (wanted && preferences.getBoolean("native_popup", true) && phoneInUse) {
-            try { shown = PopupDriver.show(context, popupRequest(false, false)); }
-            catch (Throwable error) { DiagnosticLog.w(TAG, "Native headset popup unavailable", error); }
-        } else if (preferences.getBoolean("auto_connect", true) && phoneInUse) {
-            PopupDriver.reconnectProfiles(context, address);
-        } else if (preferences.getBoolean("auto_connect", true)) {
-            DiagnosticLog.i(TAG, "Skipped automatic profile reconnect while the phone is not in use");
-        }
-        // Without a native popup the app shows its own card, if it is running.
-        callApp(HubWire.ON_LID, HubBundles.lid(HubBundles.LID_EVENT_OPENED, shown));
+        int popup = showLidPopup(interactive, locked);
+        callApp(HubWire.ON_LID, HubBundles.lid(HubBundles.LID_EVENT_OPENED, popup));
         publish();
+        if (preferences.getBoolean("auto_connect", true)) {
+            if (interactive && !locked && appForeground()) {
+                try { PopupDriver.reconnectProfiles(context, address); }
+                catch (RuntimeException error) { DiagnosticLog.w(TAG, "Automatic profile reconnect failed", error); }
+            } else {
+                DiagnosticLog.i(TAG, "Skipped automatic profile reconnect while the phone is not in use");
+            }
+        }
+    }
+
+    private int showLidPopup(boolean interactive, boolean locked) {
+        boolean enabled = preferences.getBoolean("popup_enabled", true);
+        PopupDriver.Foreground foreground = enabled && interactive && !locked
+            ? PopupDriver.foreground(context) : PopupDriver.Foreground.UNKNOWN;
+        LidPresentation presentation = LidPresentation.select(enabled, interactive, locked,
+            preferences.getBoolean("native_popup", true), foreground.desktop());
+        return switch (presentation) {
+            case SILENT -> HubBundles.LID_POPUP_SILENT;
+            case NOTIFICATION -> HubBundles.LID_POPUP_NOTIFICATION;
+            case COMPATIBILITY_CARD -> HubBundles.LID_POPUP_DESKTOP_CARD;
+            case NATIVE_DIALOG, NATIVE_ISLAND -> showNativeLidPopup(foreground);
+        };
+    }
+
+    private int showNativeLidPopup(PopupDriver.Foreground foreground) {
+        if (foreground.desktop() && foreground.dialogOnTop()) {
+            DiagnosticLog.i(TAG, "Reused the AirPods fast-connect dialog on the desktop");
+            return HubBundles.LID_POPUP_NATIVE;
+        }
+        try {
+            PopupDriver.Request request = popupRequest(false, !foreground.desktop());
+            boolean submitted = foreground.desktop() ? PopupDriver.showDialog(context, request)
+                : PopupDriver.showIsland(context, request);
+            if (submitted) return HubBundles.LID_POPUP_NATIVE;
+            DiagnosticLog.w(TAG, "Native headset popup rejected");
+        } catch (Throwable error) {
+            DiagnosticLog.w(TAG, "Native headset popup unavailable", error);
+        }
+        return foreground.desktop() ? HubBundles.LID_POPUP_NOTIFICATION : HubBundles.LID_POPUP_SILENT;
     }
 
     private boolean appForeground() {
@@ -315,13 +354,13 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
 
     @Override public void confirmed() {
         // The app reconnects its control channel if it has none.
-        callApp(HubWire.ON_LID, HubBundles.lid(HubBundles.LID_EVENT_CONFIRMED, false));
+        callApp(HubWire.ON_LID, HubBundles.lid(HubBundles.LID_EVENT_CONFIRMED, HubBundles.LID_POPUP_SILENT));
     }
 
     @Override public void closed(boolean changed, boolean repeat) {
         if (changed) PopupDriver.close(context);
         if (changed && !repeat) {
-            callApp(HubWire.ON_LID, HubBundles.lid(HubBundles.LID_EVENT_CLOSED, false));
+            callApp(HubWire.ON_LID, HubBundles.lid(HubBundles.LID_EVENT_CLOSED, HubBundles.LID_POPUP_SILENT));
             publish();
         }
     }
@@ -377,13 +416,12 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             level(r, 4), level(r, 2), level(r, 8), charging, target);
     }
 
-    /** The name the control channel reports, else the system alias. */
+    /** The system alias, with the control channel's name as a fallback. */
     private String headsetName(HubBundles.State s) {
-        String name = s.control.name;
-        if (name.isEmpty()) {
-            try { name = context.getSystemService(BluetoothManager.class).getAdapter().getRemoteDevice(s.address).getAlias(); }
-            catch (RuntimeException unavailable) { name = null; }
-        }
+        String name;
+        try { name = context.getSystemService(BluetoothManager.class).getAdapter().getRemoteDevice(s.address).getAlias(); }
+        catch (RuntimeException unavailable) { name = null; }
+        if (name == null || name.isEmpty()) name = s.control.name;
         return name == null || name.isEmpty() ? "AirPods" : name;
     }
 
@@ -598,9 +636,31 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                 response.putBoolean("shown", PopupDriver.show(context, popup));
                 return HubWire.OK;
             }
+            case HubWire.SET_ALIAS:
+                return setAlias(HubBundles.Alias.from(request), response);
             default:
                 return HubWire.FAILED;
         }
+    }
+
+    private synchronized int setAlias(HubBundles.Alias alias, Bundle response) {
+        if (closed || callback == null || alias.address.isEmpty() || !address.equalsIgnoreCase(alias.address)) {
+            return HubWire.DENIED;
+        }
+        if (alias.name.isBlank() || alias.name.length() > HubWire.MAX_ALIAS_LENGTH) return HubWire.FAILED;
+
+        BluetoothManager manager = context.getSystemService(BluetoothManager.class);
+        BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
+        int result;
+        if (adapter == null || !adapter.isEnabled()) {
+            result = BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED;
+        } else {
+            BluetoothDevice device = adapter.getRemoteDevice(address);
+            result = device.getBondState() == BluetoothDevice.BOND_BONDED
+                ? device.setAlias(alias.name) : BluetoothStatusCodes.ERROR_DEVICE_NOT_BONDED;
+        }
+        response.putInt(HubWire.BLUETOOTH_STATUS, result);
+        return result == BluetoothStatusCodes.SUCCESS ? HubWire.OK : HubWire.FAILED;
     }
 
     private int hello(HubBundles.Hello hello, Bundle response) throws RemoteException {

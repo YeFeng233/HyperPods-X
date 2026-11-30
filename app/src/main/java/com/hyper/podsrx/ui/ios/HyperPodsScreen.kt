@@ -30,6 +30,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -43,6 +45,7 @@ import androidx.navigation3.scene.Scene
 import com.hyper.podsrx.R
 import com.hyper.podsrx.device.DeviceRepository
 import com.hyper.podsrx.device.PodsService
+import com.hyper.podsrx.hook.HubWire
 import com.hyper.podsrx.i18n.rememberStrings
 import com.hyper.podsrx.ui.ListeningIntentHost
 import com.hyper.podsrx.ui.SettingsCatalog
@@ -68,6 +71,7 @@ import io.github.neoruaa.glasmio.scaffold.navigation.iosPopTransitionSpec
 import io.github.neoruaa.glasmio.scaffold.navigation.iosPredictivePopTransitionSpec
 import io.github.neoruaa.glasmio.scaffold.navigation.iosTransitionSpec
 import io.github.neoruaa.glasmio.ui.*
+import kotlinx.coroutines.launch
 
 internal fun actionFailureMessage(state: com.hyper.podsrx.device.PodsState, strings: com.hyper.podsrx.i18n.Strings): String? =
     SettingsCatalog.actionFailureMessage(state, strings)
@@ -88,6 +92,7 @@ internal fun IosSettingsScreen(
     externalSettings: Boolean,
     initialPage: String?,
     onConnect: () -> Unit,
+    onOverlay: () -> Unit,
     onSystemBluetooth: () -> Unit,
     onFinish: () -> Unit,
 ) {
@@ -152,7 +157,11 @@ internal fun IosSettingsScreen(
     var name by rememberSaveable(state.address, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(state.displayName))
     }
-    var nameError by rememberSaveable { mutableStateOf<Int?>(null) }
+    var nameError by rememberSaveable(state.address) { mutableStateOf<Int?>(null) }
+    var savingName by remember { mutableStateOf(false) }
+    val nameScope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var error by remember { mutableStateOf<String?>(null) }
     var seenMessage by remember { mutableLongStateOf(state.messageRevision) }
     LaunchedEffect(state.messageRevision) {
@@ -180,22 +189,39 @@ internal fun IosSettingsScreen(
             else backStack.add(page)
         }
     }
-    val back: () -> Unit = {
+    val leavePage: () -> Unit = {
+        focusManager.clearFocus()
+        keyboard?.hide()
         when {
             backStack.size > 1 -> backStack.removeAt(backStack.lastIndex)
             else -> onFinish()
         }
     }
-    val saveName: () -> Unit = {
+    fun saveName(fromBack: Boolean = false) {
+        if (savingName) return
         val value = name.text.trim()
-        nameError = when {
-            value.isBlank() -> R.string.enter_name
-            value.length > 100 -> R.string.name_length_limit
-            value == state.displayName || DeviceRepository.rename(value) -> null
-            else -> R.string.rename_failed_retry
+        when {
+            value.isBlank() -> if (fromBack) leavePage() else nameError = R.string.enter_name
+            value.length > HubWire.MAX_ALIAS_LENGTH -> if (fromBack) leavePage() else nameError = R.string.name_length_limit
+            value == state.displayName -> leavePage()
+            else -> {
+                savingName = true
+                nameScope.launch {
+                    try {
+                        if (DeviceRepository.rename(value)) leavePage()
+                        else nameError = R.string.rename_failed_retry
+                    } finally {
+                        savingName = false
+                    }
+                }
+            }
         }
-        if (nameError == null) back()
     }
+    val back: () -> Unit = {
+        if (backStack.last() == "name" && nameError == null) saveName(fromBack = true)
+        else if (!savingName) leavePage()
+    }
+    val finishName: () -> Unit = { saveName() }
     val title: (String) -> String = { page ->
         if (page == "module") strings(R.string.settings) else iosPageTitle(page, currentState.value, strings)
     }
@@ -247,7 +273,7 @@ internal fun IosSettingsScreen(
                                     }
                                     val trailing = when {
                                         page == "name" -> listOf(GlasmioHeaderGroup("save", listOf(
-                                            GlasmioHeaderAction("save", "checkmark", strings(R.string.ok), saveName) {
+                                            GlasmioHeaderAction("save", "checkmark", strings(R.string.ok), finishName) {
                                                 SfIcon("checkmark", null)
                                             },
                                         )))
@@ -324,12 +350,22 @@ internal fun IosSettingsScreen(
                                                         GlasmioGroupedList {
                                                             GlasmioTextField(name, { name = it; nameError = null },
                                                                 placeholder = strings(R.string.name),
+                                                                enabled = !savingName,
                                                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                                                 keyboardActions = KeyboardActions(onDone = { saveName() }))
                                                         }
                                                     }
                                                     nameError?.let { item("name-error") { GlasmioGroupedTableFooter(strings(it)) } }
-                                                } else iosPageContent(page, data, strings, navigate, onConnect, onSystemBluetooth)
+                                                    if (nameError == R.string.rename_failed_retry && !savingName) {
+                                                        iosGroup("name-bluetooth-settings") {
+                                                            GlasmioListRow(strings(R.string.system_bluetooth_settings),
+                                                                showTopSeparator = false, onClick = {
+                                                                    onSystemBluetooth()
+                                                                    leavePage()
+                                                                })
+                                                        }
+                                                    }
+                                                } else iosPageContent(page, data, strings, navigate, onConnect, onOverlay, onSystemBluetooth)
                                             }
                                         }
                                     },
