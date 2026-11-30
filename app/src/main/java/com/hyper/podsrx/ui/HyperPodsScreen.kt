@@ -361,8 +361,8 @@ private fun MiuixBatteryCard(state: PodsState) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically) {
             listOf(4 to R.string.left, 2 to R.string.right, 8 to R.string.charging_case).forEach { (id, labelRes) ->
-                val battery = batteryPresentation(state.batteries[id], strings)
-                val label = strings(labelRes)
+                val battery = state.homeBattery(id, strings)
+                val label = battery.title(strings(labelRes), strings)
                 Column(
                     Modifier.weight(1f).clearAndSetSemantics {
                         contentDescription = listOf(label, battery.label, battery.note).filter(String::isNotBlank).joinToString(" · ")

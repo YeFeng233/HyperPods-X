@@ -71,7 +71,8 @@ class PopupController(private val context:Context,private val native:(preview:Bo
         // Treat audio connecting immediately after this lid event as the same opening.
         lastAutomatic = android.os.SystemClock.elapsedRealtime()
         when (presentation) {
-            HubBundles.LID_POPUP_NATIVE -> DeviceRepository.log(strings(R.string.native_popup_lid_submitted))
+            HubBundles.LID_POPUP_NATIVE -> DeviceRepository.log(strings(
+                if (FrameworkBridge.aosp) R.string.aosp_lid_notification else R.string.native_popup_lid_submitted))
             HubBundles.LID_POPUP_DESKTOP_CARD -> if (!state.nativePopup) {
                 close()
                 showOverlay(PopupReason.LID_OPEN)

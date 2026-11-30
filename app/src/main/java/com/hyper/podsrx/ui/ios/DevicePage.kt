@@ -24,7 +24,7 @@ import com.hyper.podsrx.device.PodsState
 import com.hyper.podsrx.device.caseArtwork
 import com.hyper.podsrx.i18n.Strings
 import com.hyper.podsrx.ui.LocalListeningController
-import com.hyper.podsrx.ui.batteryPresentation
+import com.hyper.podsrx.ui.homeBattery
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.ui.*
 
@@ -43,8 +43,8 @@ internal fun LazyListScope.iosDevicePage(
         GlasmioGroupedList {
             Row(Modifier.fillMaxWidth().padding(vertical = 16.dp)) {
                 listOf(4 to R.string.left, 2 to R.string.right, 8 to R.string.charging_case).forEach { (id, labelRes) ->
-                    val battery = batteryPresentation(state.batteries[id], strings)
-                    val label = strings(labelRes)
+                    val battery = state.homeBattery(id, strings)
+                    val label = battery.title(strings(labelRes), strings)
                     val symbol = when {
                         battery.charging -> Icons.Filled.BatteryChargingFull
                         battery.level == null -> Icons.Filled.Battery0Bar
