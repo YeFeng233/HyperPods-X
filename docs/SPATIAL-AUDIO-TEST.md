@@ -18,7 +18,9 @@ HyperPods-X 在 HyperOS 4 的 `com.android.bluetooth` 进程内为已绑定的 A
 
 在小米 17 Pro Max、HyperOS `OS4.0.8.0.XPBCNXM` 和 AirPods 5（`A3441`）上，CodecInjector 1.0.5 的独立模块已验证 Dolby HAL 实例化、AAC-ELD 播放和固定空间化。关闭其 Dolby 渲染后，AirPods 5 的 AAC-ELD 抓包得到 23,000 个连续、可解码的音频帧。系统 Spatializer 在该 AAC-ELD 路由上的双声道测试未启用。
 
-HyperPods-X 移植版的验收项是蓝牙协商、关闭模式连续播放、固定模式处理音频帧、模式持久化，以及真实耳机姿态驱动头部追踪。日志标签为 `HyperPods-Audio`，可用 `aeld_encoder_init`、`dolby_started`、`first_frame` 和 `stats` 确认音频链路。App 诊断显示当前编码、渲染状态和姿态状态。
+HyperPods-X v0.6.0 的动态头部追踪已在真机上确认正常生效。其他验收项包括蓝牙协商、关闭模式下的连续播放、固定模式处理音频帧和模式持久化。
+
+日志标签为 `HyperPods-Audio`，可用 `aeld_encoder_init`、`dolby_started`、`first_frame` 和 `stats` 确认音频链路。App 诊断显示当前编码、渲染状态和姿态状态。
 
 ## 已知限制
 
