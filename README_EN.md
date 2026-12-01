@@ -128,6 +128,7 @@ HyperPods-X/
 
 - Protocol reverse engineering and earbud controls reference [LibrePods](https://github.com/librepods-org/librepods); HyperOS integration patterns reference [HyperPods](https://github.com/Mo-SeTian/HyperPods).
 - UI components are built with [Miuix](https://github.com/compose-miuix-ui/miuix) and [Glasmio](https://github.com/NEORUAA/Glasmio).
+- AAC-ELD software encoding, A2DP packetization, and Dolby Audio Effect HAL spatial rendering are ported from [CodecInjector](https://github.com/wxxsfxyzm/CodecInjector).
 - Hook framework powered by [libxposed](https://github.com/libxposed).
 - Attitude service discovery and motion data parsing reference public RTBuddy research; see [Third-Party Notices](THIRD_PARTY.md) for the full list.
 

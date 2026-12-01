@@ -128,6 +128,7 @@ HyperPods-X/
 
 - 协议逆向与耳机控制参考了 [LibrePods](https://github.com/librepods-org/librepods)，HyperOS 适配思路参考了 [HyperPods](https://github.com/Mo-SeTian/HyperPods)；
 - 界面组件基于 [Miuix](https://github.com/compose-miuix-ui/miuix) 与 [Glasmio](https://github.com/NEORUAA/Glasmio)；
+- AAC-ELD 软件编码、A2DP 封包与 Dolby Audio Effect HAL 空间音频渲染移植自 [CodecInjector](https://github.com/wxxsfxyzm/CodecInjector)；
 - 注入框架基于 [libxposed](https://github.com/libxposed)；
 - 姿态服务发现与运动数据解析参考了公开的 RTBuddy 及相关研究，完整清单见 [第三方开源声明](THIRD_PARTY.md)。
 
