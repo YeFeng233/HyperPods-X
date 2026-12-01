@@ -19,6 +19,7 @@ import android.os.SystemClock;
 import com.hyper.podsrx.protocol.CaseStatusCodec;
 import com.hyper.podsrx.protocol.PresenceTracker;
 import java.util.Collections;
+import java.util.List;
 
 /**
  * The hub's two Apple scans, run as uid 1002 so the app's start quota and freezes do not apply.
@@ -214,8 +215,6 @@ final class ScanEngine {
      */
     private void startBox(BluetoothLeScanner scanner) {
         if (!due(boxStartedAt)) return;
-        byte[] pattern = new byte[CaseStatusCodec.LENGTH + 2], mask = new byte[CaseStatusCodec.LENGTH + 2];
-        pattern[0] = 7; pattern[1] = (byte) CaseStatusCodec.LENGTH; mask[0] = -1; mask[1] = -1;
         ScanCallback callback = new Callback(HookStrings.get(context, R.string.hook_scan_case)) {
             @Override boolean current() { return box == this; }
             @Override void failed() { box = null; }
@@ -223,7 +222,7 @@ final class ScanEngine {
         box = callback;
         boxStartedAt = SystemClock.elapsedRealtime();
         try {
-            scanner.startScan(Collections.singletonList(new ScanFilter.Builder().setManufacturerData(0x004c, pattern, mask).build()),
+            scanner.startScan(caseFilters(),
                 new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).setLegacy(true).setReportDelay(0).build(), callback);
             starts++;
         } catch (RuntimeException error) {
@@ -231,6 +230,21 @@ final class ScanEngine {
             DiagnosticLog.w(TAG, "Hub case scan did not start", error);
             main.postDelayed(evaluate, RETRY_MS);
         }
+    }
+
+    static List<ScanFilter> caseFilters() {
+        // A case report can start the manufacturer data or follow the four-byte 12 02 message.
+        return List.of(caseFilter(0), caseFilter(4));
+    }
+
+    private static ScanFilter caseFilter(int offset) {
+        int length = offset + CaseStatusCodec.LENGTH + 2;
+        byte[] pattern = new byte[length], mask = new byte[length];
+        pattern[offset] = 7;
+        pattern[offset + 1] = (byte) CaseStatusCodec.LENGTH;
+        mask[offset] = -1;
+        mask[offset + 1] = -1;
+        return new ScanFilter.Builder().setManufacturerData(0x004c, pattern, mask).build();
     }
 
     private void stopLive() {

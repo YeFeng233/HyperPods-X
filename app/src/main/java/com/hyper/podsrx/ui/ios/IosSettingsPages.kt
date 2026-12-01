@@ -412,6 +412,8 @@ private fun LazyListScope.ModuleSettings(state: PodsState, onOverlay: () -> Unit
                                     enabled = !hostRestart.running, action = HostRestartCoordinator::restart)
                                 "overlayPermission" -> RowItem(SettingsCatalog.moduleLabel(key), action = onOverlay)
                                 "bluetoothSettings" -> RowItem(SettingsCatalog.moduleLabel(key), action = onSystemBluetooth)
+                                "externalBridge" -> ToggleRow(strings(R.string.external_bridge), strings(R.string.external_bridge_description),
+                                    state.externalBridgeEnabled, onChange = DeviceRepository::setExternalBridgeEnabled)
                             }
                         }
                     }

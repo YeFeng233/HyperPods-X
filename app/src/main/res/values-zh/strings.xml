@@ -61,6 +61,8 @@
     <string name="waiting_audio_connection">"等待耳机音频连接"</string>
     <string name="opening_control_channel">"建立耳机控制连接…"</string>
     <string name="l2cap_connected">"经典 L2CAP 通道已连接"</string>
+    <string name="waiting_native_aacp">"等待系统耳机控制通道"</string>
+    <string name="native_aacp_connected">"已接入系统 AACP 通道"</string>
     <string name="reading_earbud_state">"正在读取耳机状态…"</string>
     <string name="handshake_retry">"握手后 %1$s 秒%2$s，重建控制通道"</string>
     <string name="settings_not_received">"未收到耳机设置"</string>
@@ -158,6 +160,8 @@
     <string name="enable_module_first">"请先在 LSPosed 中启用 HyperPods-X"</string>
     <string name="scope_authorized_checking">"作用域已授权，正在检查宿主加载状态"</string>
     <string name="native_scope_description">"在 LSPosed 中授权 HyperPods-X 的系统作用域"</string>
+    <string name="external_bridge">"第三方应用接入"</string>
+    <string name="external_bridge_description">"允许获授附近设备权限的应用读取电量和切换聆听模式。"</string>
     <string name="module_service_wait_reconnect">"模块服务已断开，等待重新连接"</string>
     <string name="host_update_unknown">"无法确认宿主更新状态，请重新打开相关宿主"</string>
     <string name="hot_reload_unsupported">"框架不支持热重载，请重启相关宿主"</string>
@@ -235,10 +239,17 @@
     <string name="popup_failed">"弹窗显示失败：%1$s"</string>
     <string name="waiting_system_spatial">"等待读取系统空间音频"</string>
     <string name="motion_not_started">"姿态采样未启动"</string>
-    <string name="spatial_test_description">"试听为低音量多声道测试音，可随时停止"</string>
+    <string name="spatial_test_description">"试听使用低音量双声道测试音，可随时停止"</string>
+    <string name="stereo_test_request">"请求双声道试听，服务运行状态 %1$b"</string>
+    <string name="stereo_test_start">"双声道试听已开始"</string>
+    <string name="stereo_test_status">"正在播放%1$s"</string>
+    <string name="spatial_dolby_ready">"Dolby 空间音频已就绪"</string>
+    <string name="spatial_waiting_for_aac_eld">"AAC-ELD 未就绪，请重新连接 AirPods 后重试。"</string>
+    <string name="spatial_dolby_unavailable">"当前音频路由无法使用 Dolby 空间音频。"</string>
+    <string name="spatial_restart_bluetooth">"请重启蓝牙以加载音频更新。"</string>
     <string name="not_requested">"尚未申请"</string>
     <string name="tracking_interrupted">"动态追踪已中断，请重新开启"</string>
-    <string name="spatial_host_not_ready">"空间音频宿主未就绪，请检查小米蓝牙作用域"</string>
+    <string name="spatial_host_not_ready">"请在 LSPosed 作用域中勾选「蓝牙」并重启蓝牙。"</string>
     <string name="bridge_version_unsupported">"不支持的桥接版本"</string>
     <string name="bridge_empty_response">"空桥接结果"</string>
     <string name="spatial_bridge_reconnect_failed">"空间音频桥接重连失败"</string>

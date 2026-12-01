@@ -64,6 +64,8 @@
     <string name="waiting_audio_connection">"Waiting for the earbud audio connection"</string>
     <string name="opening_control_channel">"Connecting to earbud controls…"</string>
     <string name="l2cap_connected">"Classic L2CAP channel connected"</string>
+    <string name="waiting_native_aacp">"Waiting for system earbud controls"</string>
+    <string name="native_aacp_connected">"Connected to the system AACP channel"</string>
     <string name="reading_earbud_state">"Reading earbud status…"</string>
     <string name="handshake_retry">"%1$s seconds after handshake: %2$s. Reconnecting the control channel"</string>
     <string name="settings_not_received">"No earbud settings received"</string>
@@ -161,6 +163,8 @@
     <string name="enable_module_first">"Enable HyperPods-X in LSPosed first"</string>
     <string name="scope_authorized_checking">"Scopes authorized. Checking host loading status"</string>
     <string name="native_scope_description">"Authorize HyperPods-X system scopes in LSPosed"</string>
+    <string name="external_bridge">"Third-party app access"</string>
+    <string name="external_bridge_description">"Allow apps with Nearby devices permission to read battery levels and switch listening modes."</string>
     <string name="module_service_wait_reconnect">"Module service disconnected. Waiting to reconnect"</string>
     <string name="host_update_unknown">"Unable to confirm host update status. Reopen the affected hosts"</string>
     <string name="hot_reload_unsupported">"The framework does not support hot reload. Restart the affected hosts"</string>
@@ -238,10 +242,17 @@
     <string name="popup_failed">"Failed to show popup: %1$s"</string>
     <string name="waiting_system_spatial">"Waiting to read system spatial audio"</string>
     <string name="motion_not_started">"Motion sampling has not started"</string>
-    <string name="spatial_test_description">"A low-volume multichannel test tone. You can stop it at any time"</string>
+    <string name="spatial_test_description">"A low-volume stereo test tone. You can stop it at any time"</string>
+    <string name="stereo_test_request">"Stereo test requested · service active: %1$b"</string>
+    <string name="stereo_test_start">"Stereo test started"</string>
+    <string name="stereo_test_status">"Playing %1$s"</string>
+    <string name="spatial_dolby_ready">"Dolby spatial audio is ready"</string>
+    <string name="spatial_waiting_for_aac_eld">"AAC-ELD is unavailable. Reconnect your AirPods and try again."</string>
+    <string name="spatial_dolby_unavailable">"Dolby spatial audio is unavailable on this audio route."</string>
+    <string name="spatial_restart_bluetooth">"Restart Bluetooth to load the audio update."</string>
     <string name="not_requested">"Not requested"</string>
     <string name="tracking_interrupted">"Dynamic tracking was interrupted. Turn it on again"</string>
-    <string name="spatial_host_not_ready">"Spatial audio host is not ready. Check the Xiaomi Bluetooth scope"</string>
+    <string name="spatial_host_not_ready">"Enable Bluetooth in the LSPosed scope and restart Bluetooth."</string>
     <string name="bridge_version_unsupported">"Unsupported bridge version"</string>
     <string name="bridge_empty_response">"Empty bridge response"</string>
     <string name="spatial_bridge_reconnect_failed">"Failed to reconnect the spatial audio bridge"</string>

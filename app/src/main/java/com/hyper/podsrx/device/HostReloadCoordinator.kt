@@ -3,6 +3,7 @@ package com.hyper.podsrx.device
 import android.content.Context
 import android.os.Bundle
 import com.hyper.podsrx.R
+import com.hyper.podsrx.hook.BluetoothAudioWire
 import com.hyper.podsrx.hook.DiagnosticLog
 import com.hyper.podsrx.i18n.UiText
 import com.hyper.podsrx.i18n.stringResolver
@@ -85,6 +86,7 @@ object HostReloadCoordinator {
         val processes = targets.map { it.processName }.distinct()
             .sortedWith(compareBy<String> { HostReloadPolicy.order(it) }.thenBy { it })
         for (process in processes) {
+            if (process == BluetoothAudioWire.HOST) continue
             if (FrameworkBridge.service !== service) return
             val target = service.runningTargets.firstOrNull {
                 it.processName == process && HostReloadPolicy.hostFor(it.processName)?.let(granted::contains) == true
@@ -130,6 +132,9 @@ object HostReloadCoordinator {
         val missing = justApproved.filter { host -> targets.none { HostReloadPolicy.hostFor(it.processName) == host } }
         status = when {
             targets.any { it.state == HookedTarget.State.RELOADING } -> text(R.string.host_update_in_progress)
+            targets.any { it.processName == BluetoothAudioWire.HOST &&
+                (it.state == HookedTarget.State.FAILED || it.state == HookedTarget.State.STALE) } ->
+                text(R.string.spatial_restart_bluetooth)
             targets.any { it.state == HookedTarget.State.FAILED || it.state == HookedTarget.State.STALE } ->
                 text(R.string.hot_reload_incomplete)
             missing.isNotEmpty() -> text(R.string.scope_first_restart)

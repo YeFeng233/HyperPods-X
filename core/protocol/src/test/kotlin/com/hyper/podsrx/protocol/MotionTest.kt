@@ -4,6 +4,12 @@ import kotlin.test.*
 import kotlin.math.*
 
 class MotionTest {
+    @Test fun mapsCalibratedHidAxesToDolbyHeadFrame() {
+        val vector = MotionCalibration.toHeadToStage(listOf(-0.2, 0.0, 0.4))
+        assertEquals(0.1973226619, vector[0], 1e-8)
+        assertEquals(0.0399992838, vector[1], 1e-8)
+        assertEquals(0.3986586388, vector[2], 1e-8)
+    }
     private fun frame(command:Boolean=false,service:Int=16,blob:ByteArray=blob()):ByteArray {
         val nested=(if(command)byteArrayOf(8,service.toByte())else byteArrayOf())+byteArrayOf(0x1a,blob.size.toByte())+blob
         val body=byteArrayOf(if(command)0x3a else 0x1a,nested.size.toByte())+nested

@@ -177,6 +177,23 @@ class MotionCalibration {
             require(matrix.size==9&&matrix.all{it.isFinite()}&&vector.size==3&&vector.all{it.isFinite()})
             return (0..2).map{r->(0..2).sumOf{c->matrix[r*3+c]*vector[c]}}
         }
+        /** Converts calibrated HID components into Dolby's Rz(yaw) * Rx(pitch) vector. */
+        fun toHeadToStage(hid: List<Double>): List<Double> {
+            require(hid.size == 3 && hid.all { it.isFinite() })
+            val yaw = hid[2]
+            val pitch = -hid[0]
+            val cy = cos(yaw / 2)
+            val sy = sin(yaw / 2)
+            val cp = cos(pitch / 2)
+            val sp = sin(pitch / 2)
+            val qw = cy * cp
+            val qx = cy * sp
+            val qy = sy * sp
+            val qz = sy * cp
+            val magnitude = sqrt(qx * qx + qy * qy + qz * qz)
+            val scale = if (magnitude > 1e-8) 2 * atan2(magnitude, qw) / magnitude else 2.0
+            return listOf(qx * scale, qy * scale, qz * scale)
+        }
         fun norm(v:List<Double>)=sqrt(dot(v,v))
         private fun dot(a:List<Double>,b:List<Double>)=a.indices.sumOf{a[it]*b[it]}
         private fun cross(a:List<Double>,b:List<Double>)=listOf(a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0])

@@ -315,6 +315,8 @@ private fun LazyListScope.moduleSettings(state: PodsState, onOverlay: () -> Unit
                 }
                 "overlayPermission" -> RowItem(SettingsCatalog.moduleLabel(key), action = onOverlay)
                 "bluetoothSettings" -> RowItem(SettingsCatalog.moduleLabel(key), action = onSystemBluetooth)
+                "externalBridge" -> ToggleRow(strings(R.string.external_bridge), strings(R.string.external_bridge_description),
+                    state.externalBridgeEnabled, onChange = DeviceRepository::setExternalBridgeEnabled)
                 "exportLogs" -> {
                     val logExport = LocalLogExport.current
                     RowItem(if (logExport.busy) "正在导出日志…" else SettingsCatalog.moduleLabel(key), logExport.status,

@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.app.Application;
 import android.app.Activity;
 import android.bluetooth.BluetoothAdapter;
@@ -28,11 +29,20 @@ public final class HyperPodsModule extends XposedModule {
     private String processName;
     private boolean bluetoothInstalled;
     private boolean hotReload;
+    private SpatialHost audioHost;
+    private int audioHostAttempts;
 
     @Override public void onModuleLoaded(ModuleLoadedParam param) {
         main = new Handler(Looper.getMainLooper());
         processName = param.getProcessName();
         Compatibility.process(processName);
+        if (BluetoothAudioWire.HOST.equals(processName) || "com.android.settings".equals(processName)
+                || "com.xiaomi.bluetooth".equals(processName)) {
+            try { BluetoothAudioCodecTypes.installType(this); }
+            catch (ReflectiveOperationException | LinkageError error) {
+                installationFailure("AAC-ELD codec type", error);
+            }
+        }
         ReloadLifecycle.add(() -> {
             main.removeCallbacksAndMessages(null);
             if (preferences != null && listener != null) preferences.unregisterOnSharedPreferenceChangeListener(listener);
@@ -53,6 +63,8 @@ public final class HyperPodsModule extends XposedModule {
     }
 
     @Override public boolean onHotReloading(HotReloadingParam param) {
+        // Native codec objects and encoder callbacks are owned by the Bluetooth process.
+        if (BluetoothAudioWire.HOST.equals(processName)) return false;
         try {
             boolean retired = ReloadLifecycle.onMain(ReloadLifecycle::retire);
             moduleLog(Log.INFO, "HyperPods-Reload", "Retire " + processName + ": " + retired);
@@ -83,6 +95,10 @@ public final class HyperPodsModule extends XposedModule {
 
     private void installPackage(String pkg, ClassLoader loader, Application runningApp) {
         if (!ReloadLifecycle.isActive()) return;
+        if (BluetoothAudioWire.HOST.equals(pkg)) {
+            if (pkg.equals(processName)) installAudioHost(loader);
+            return;
+        }
         if (pkg.equals("com.android.systemui")) {
             if (!processName.equals(pkg)) return;
             try {
@@ -201,9 +217,6 @@ public final class HyperPodsModule extends XposedModule {
             catch (Throwable error) { installationFailure("Apple advertisement relay", error); }
             try { NativeControlHost.install(this, host, preferences); installed("Native control bridge"); }
             catch (Throwable error) { installationFailure("Native control bridge", error); }
-            // The bound address is configuration; the spatial and conversation bridges need nothing live.
-            try { SpatialHost.install(host, config); installed("Spatial bridge"); }
-            catch (Throwable error) { installationFailure("Spatial bridge", error); }
             try { ConversationAudioHost.install(host, config); installed("Conversation bridge"); }
             catch (Throwable error) { installationFailure("Conversation bridge", error); }
         } else {
@@ -230,6 +243,47 @@ public final class HyperPodsModule extends XposedModule {
             };
             host.registerActivityLifecycleCallbacks(callbacks);
             ReloadLifecycle.add(() -> host.unregisterActivityLifecycleCallbacks(callbacks));
+        }
+    }
+
+    private void installAudioHost(ClassLoader loader) {
+        try {
+            BluetoothAudioNative.load();
+            BluetoothAudioCodecTypes.installSoftwareFormat(this);
+            Class<?> a2dp = Class.forName("com.android.bluetooth.a2dp.A2dpService", false, loader);
+            Method codec = a2dp.getDeclaredMethod("codecConfigUpdated",
+                BluetoothDevice.class, android.bluetooth.BluetoothCodecStatus.class, boolean.class);
+            hook(codec).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object result = chain.proceed();
+                main.post(() -> {
+                    if (audioHost != null) audioHost.refresh();
+                });
+                return result;
+            });
+            main.post(this::startAudioHost);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            installationFailure("Bluetooth audio", error);
+        }
+    }
+
+    private void startAudioHost() {
+        if (audioHost != null) return;
+        try {
+            Application app = (Application) Class.forName("android.app.ActivityThread")
+                .getMethod("currentApplication").invoke(null);
+            if (app == null) {
+                if (++audioHostAttempts < 40) {
+                    main.postDelayed(this::startAudioHost, 250);
+                } else {
+                    installationFailure("Bluetooth audio", new IllegalStateException("Bluetooth application unavailable"));
+                }
+                return;
+            }
+            audioHost = SpatialHost.install(app, getRemotePreferences("device_state"));
+            DiagnosticLog.install(app);
+            installed("Bluetooth audio");
+        } catch (ReflectiveOperationException | PackageManager.NameNotFoundException | RuntimeException | LinkageError error) {
+            installationFailure("Bluetooth audio", error);
         }
     }
 

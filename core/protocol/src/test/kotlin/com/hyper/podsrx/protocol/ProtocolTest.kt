@@ -26,6 +26,43 @@ class ProtocolTest {
         val frames = f.feed(a.drop(5).toByteArray() + b)
         assertEquals(2, frames.size); assertContentEquals(a, frames[0]); assertContentEquals(b, frames[1])
     }
+    @Test fun nativeReportsSurviveTheConnectionResponseAndSplitReads() {
+        val stream = AacpReports()
+        val response = byteArrayOf(1, 0, 4, 0, 0, 0)
+        val mode = Aacp.control(0x0d, listOf(2))
+        assertTrue(stream.feed(response).isEmpty())
+        assertTrue(stream.feed(mode.copyOf(5)).isEmpty())
+        assertContentEquals(mode, stream.feed(mode.copyOfRange(5, mode.size)).single())
+        assertContentEquals(mode, stream.snapshot().single())
+    }
+
+    @Test fun nativeSnapshotReplaysLatestStateAndOmitsTransientReports() {
+        val stream = AacpReports()
+        val mode = Aacp.control(0x0d, listOf(4))
+        val wearing = Aacp.header + byteArrayOf(6, 0, 0, 1)
+        val conversation = Aacp.header + byteArrayOf(0x4b, 0, 2, 0, 1, 2)
+        stream.feed(Aacp.control(0x0d, listOf(2)) + wearing)
+        assertEquals(2, stream.feed(mode + conversation).size)
+        val snapshot = stream.snapshot()
+        assertEquals(2, snapshot.size)
+        assertContentEquals(mode, snapshot[0])
+        assertContentEquals(wearing, snapshot[1])
+        assertTrue(AacpReports().snapshot().isEmpty())
+    }
+
+    @Test fun nativeSnapshotKeepsIdentityKeysForLateSubscribers() {
+        val stream = AacpReports()
+        val irk = Aacp.header + byteArrayOf(0x31, 0, 1, 1, 0, 16, 0) + ByteArray(16) { (it + 1).toByte() }
+        val enc = Aacp.header + byteArrayOf(0x31, 0, 1, 4, 0, 16, 0) + ByteArray(16) { (it + 17).toByte() }
+
+        assertEquals(2, stream.feed(irk + enc).size)
+        val snapshot = stream.snapshot()
+        assertEquals(2, snapshot.size)
+        assertContentEquals(irk, snapshot[0])
+        assertContentEquals(enc, snapshot[1])
+        assertTrue(snapshot.all { Aacp.decode(it) is Event.Keys })
+    }
+
     @Test fun keysAreBoundedAndNeverPrinted() {
         val p = Aacp.header + byteArrayOf(0x31,0,1,1,0,16,0) + ByteArray(16) { it.toByte() }
         val e = Aacp.decode(p) as Event.Keys

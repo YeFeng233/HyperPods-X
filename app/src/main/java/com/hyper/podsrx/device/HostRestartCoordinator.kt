@@ -2,6 +2,7 @@ package com.hyper.podsrx.device
 
 import android.content.pm.PackageManager
 import com.hyper.podsrx.R
+import com.hyper.podsrx.hook.BluetoothAudioWire
 import com.hyper.podsrx.hook.DiagnosticLog
 import com.hyper.podsrx.i18n.UiText
 import com.hyper.podsrx.i18n.stringResolver
@@ -94,6 +95,20 @@ object HostRestartCoordinator {
                     }
                     val waiting = targets.filter { target -> target.host.service != null &&
                         after.none { it.uid == target.uid && it.name == target.host.pkg } }.map { it.host.pkg }
+                    if (BluetoothAudioWire.HOST in service.scope) {
+                        // Turn the adapter back on even if waiting for the old Bluetooth process fails.
+                        val bluetooth = root.execute("""
+                            if [ "${'$'}(settings get global bluetooth_on)" = 1 ]; then
+                                cmd bluetooth_manager disable &&
+                                    cmd bluetooth_manager wait-for-state:STATE_OFF
+                                stopped=${'$'}?
+                                cmd bluetooth_manager enable &&
+                                    cmd bluetooth_manager wait-for-state:STATE_ON &&
+                                    [ "${'$'}stopped" = 0 ]
+                            fi
+                        """.trimIndent(), timeoutSeconds = 35)
+                        check(bluetooth.code == 0) { strings(R.string.spatial_restart_bluetooth) }
+                    }
                     FrameworkBridge.publish()
                     PodsService.spatialRefresh()
                     HostReloadCoordinator.onServiceBound(service)

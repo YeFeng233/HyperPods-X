@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.InsetDrawable;
 import android.net.Uri;
@@ -26,6 +27,7 @@ import java.util.Collections;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -56,6 +58,7 @@ final class NativeControlPanelAdapter {
     private final Field currentNativeMode;
     private final Class<?> cardType;
     private final Class<?> itemType;
+    private final Set<View> details = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private final Map<ViewGroup, Panel> panels = Collections.synchronizedMap(new WeakHashMap<>());
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable synchronize = this::synchronizePanels;
@@ -107,7 +110,7 @@ final class NativeControlPanelAdapter {
         this.preferences = preferences;
         detailType = Class.forName("com.miui.circulateplus.world.headset.HeadSetsDetail", false, loader);
         cardType = Class.forName("com.miui.circulate.world.headset.ui.HeadsetSelectCardView", false, loader);
-        nativeItems = onlyField(cardType, List.class, false);
+        nativeItems = onlyField(cardType, List.class);
         itemType = Class.forName("com.miui.circulate.world.headset.ui.HeadsetSelectItemView", false, loader);
         deviceInfo = detailType.getMethod("getHeadsetDeviceInfo");
         address = deviceInfo.getReturnType().getField("mac");
@@ -116,9 +119,15 @@ final class NativeControlPanelAdapter {
         addItem = cardType.getMethod("a", int.class, int.class);
         selectItem = cardType.getMethod("b", int.class);
         Class<?> sectionType = Class.forName("com.miui.circulateplus.world.headset.r", false, loader);
-        ancSection = onlyField(detailType, sectionType, false);
-        sectionOwner = onlyField(sectionType, detailType, false);
-        currentNativeMode = onlyField(sectionType, int.class, true);
+        ancSection = onlyField(detailType, sectionType);
+        sectionOwner = onlyField(sectionType, detailType);
+        // M(int) writes the mode to b. MiLink 18.2.5 also stores the headset type in a mutable int.
+        currentNativeMode = sectionType.getDeclaredField("b");
+        if (currentNativeMode.getType() != int.class ||
+            (currentNativeMode.getModifiers() & (Modifier.STATIC | Modifier.FINAL)) != 0) {
+            throw new NoSuchFieldException(sectionType.getName() + ": current ANC mode");
+        }
+        currentNativeMode.setAccessible(true);
         updateMode = sectionType.getDeclaredMethod("M", int.class);
         updateMode.setAccessible(true);
         artwork = detailType.getDeclaredMethod("C", deviceInfo.getReturnType());
@@ -129,18 +138,18 @@ final class NativeControlPanelAdapter {
         Field icon = null;
         try {
             state = detailType.getDeclaredMethod("a0");
-            icon = onlyField(detailType, ImageView.class, false);
+            icon = onlyField(detailType, ImageView.class);
         } catch (ReflectiveOperationException error) {
             DiagnosticLog.w("HyperPods-X", "Native headset card artwork unavailable", error);
         }
-        updateState = icon == null ? null : state;
+        updateState = state;
         headsetIcon = icon;
     }
 
-    private static Field onlyField(Class<?> owner, Class<?> type, boolean mutable) throws ReflectiveOperationException {
+    private static Field onlyField(Class<?> owner, Class<?> type) throws ReflectiveOperationException {
         List<Field> fields = new ArrayList<>();
         for (Field field : owner.getDeclaredFields())
-            if (field.getType() == type && (!mutable || !Modifier.isFinal(field.getModifiers()))) fields.add(field);
+            if (field.getType() == type) fields.add(field);
         if (fields.size() != 1) throw new NoSuchFieldException(owner.getName() + ": ambiguous " + type.getName());
         Field result = fields.get(0);
         result.setAccessible(true);
@@ -170,13 +179,29 @@ final class NativeControlPanelAdapter {
         if (adapter.updateState != null) module.hook(adapter.updateState).intercept(chain -> {
             Object result = chain.proceed();
             if (!adapter.active()) return result;
+            View detail = (View) chain.getThisObject();
             try {
-                View detail = (View) chain.getThisObject();
+                adapter.refresh(detail);
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                DiagnosticLog.w("HyperPods-X", "Native headset controls refresh unavailable", error);
+            }
+            try {
                 Object info = adapter.deviceInfo.invoke(detail);
                 String target = info == null ? null : (String) adapter.address.get(info);
                 if (adapter.freshTarget(target)) adapter.applyCardArtwork(detail);
             } catch (ReflectiveOperationException | PackageManager.NameNotFoundException | RuntimeException error) {
                 DiagnosticLog.w("HyperPods-X", "Native headset card artwork unavailable", error);
+            }
+            return result;
+        });
+        Method attached = adapter.detailType.getDeclaredMethod("onAttachedToWindow");
+        module.hook(attached).intercept(chain -> {
+            Object result = chain.proceed();
+            if (!adapter.active()) return result;
+            try {
+                adapter.refresh((View) chain.getThisObject());
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                DiagnosticLog.w("HyperPods-X", "Native headset controls attachment unavailable", error);
             }
             return result;
         });
@@ -203,11 +228,10 @@ final class NativeControlPanelAdapter {
             if (!adapter.active()) return chain.proceed();
             try {
                 View detail = (View) adapter.sectionOwner.get(chain.getThisObject());
-                if (adapter.confirmedMode(detail) != 0) {
+                if (adapter.refresh(detail)) {
                     // Both provider updates and optimistic click callbacks enter here.
                     // Native unknown-mode handling hides and rebuilds the section for
                     // adaptive; update its state in place instead.
-                    adapter.refresh(detail);
                     return null;
                 }
             }
@@ -245,14 +269,11 @@ final class NativeControlPanelAdapter {
 
     private void synchronizePanels() {
         if (!active()) return;
-        List<View> details = new ArrayList<>();
-        synchronized (panels) {
-            for (Panel panel : panels.values()) {
-                View detail = panel.detail.get();
-                if (detail != null && detail.isAttachedToWindow() && !details.contains(detail)) details.add(detail);
-            }
+        List<View> attached = new ArrayList<>();
+        synchronized (details) {
+            for (View detail : details) if (detail.isAttachedToWindow()) attached.add(detail);
         }
-        for (View detail : details) {
+        for (View detail : attached) {
             try {
                 refresh(detail);
             } catch (ReflectiveOperationException | RuntimeException error) {
@@ -326,33 +347,36 @@ final class NativeControlPanelAdapter {
         return mode >= 1 && mode <= 4 ? mode : 0;
     }
 
-    private void refresh(View detail) throws ReflectiveOperationException {
-        if (!active()) return;
+    private boolean refresh(View detail) throws ReflectiveOperationException {
+        if (!active()) return false;
+        // Track the card before the first AACP report. The hub may become ready
+        // after attachment without another native mode callback.
+        details.add(detail);
         Context context = detail.getContext();
         String pkg = context.getPackageName();
         int cardId = detail.getResources().getIdentifier("anc_select_card", "id", pkg);
         int titleId = detail.getResources().getIdentifier("anc_card_text", "id", pkg);
-        if (cardId == 0 || titleId == 0) return;
+        if (cardId == 0 || titleId == 0) return false;
         View view = detail.findViewById(cardId);
         View title = detail.findViewById(titleId);
-        if (!(view instanceof ViewGroup card) || !cardType.isInstance(card) || title == null) return;
+        if (!(view instanceof ViewGroup card) || !cardType.isInstance(card) || title == null) return false;
         int mode = confirmedMode(detail);
         Panel panel = panels.get(card);
         if (mode == 0) {
             if (panel != null) panel.arrange(card, false);
             if (panel != null) panel.lastMode = 0;
             if (panel != null && panel.adaptive.get() != null) panel.adaptive.get().setVisibility(View.GONE);
-            return;
+            return false;
         }
         boolean layoutChanged = panel == null || card.getVisibility() != View.VISIBLE || title.getVisibility() != View.VISIBLE;
         String target = preferences.getString("address", "");
         if (panel == null) {
-            if (card.getChildCount() != 3) return;
-            for (int i = 0; i < 3; i++) if (!itemType.isInstance(card.getChildAt(i))) return;
+            if (card.getChildCount() != 3) return false;
+            for (int i = 0; i < 3; i++) if (!itemType.isInstance(card.getChildAt(i))) return false;
             int iconId = detail.getResources().getIdentifier("headset_noise_cancel_selector", "drawable", pkg);
             int textId = detail.getResources().getIdentifier("circulate_headset_control_anc_noise_cancel", "string", pkg);
             int toolsTextId = detail.getResources().getIdentifier("tools_text", "id", pkg);
-            if (iconId == 0 || textId == 0 || toolsTextId == 0) return;
+            if (iconId == 0 || textId == 0 || toolsTextId == 0) return false;
             // Add through the native API so its internal item list and index3 agree.
             // Keep the native backing-list indexes; only the visual child order changes.
             View adaptive = (View) addItem.invoke(card, iconId, textId);
@@ -360,7 +384,7 @@ final class NativeControlPanelAdapter {
             if (!(labelView instanceof TextView label)) {
                 ((List<?>) nativeItems.get(card)).remove(adaptive);
                 card.removeView(adaptive);
-                return;
+                return false;
             }
             label.setText(HookStrings.get(context, R.string.hook_adaptive));
             label.setContentDescription(HookStrings.get(context, R.string.hook_adaptive));
@@ -368,9 +392,10 @@ final class NativeControlPanelAdapter {
             panels.put(card, panel);
             Panel endpoint = panel;
             adaptive.setOnClickListener(clicked -> requestAdaptive(endpoint, clicked));
+            applyAdaptiveIcon(adaptive);
         }
         View adaptive = panel.adaptive.get();
-        if (adaptive == null || card.getChildCount() != 4 || adaptive.getParent() != card) return;
+        if (adaptive == null || card.getChildCount() != 4 || adaptive.getParent() != card) return false;
         panel.address = target;
         adaptive.setVisibility(View.VISIBLE);
         panel.arrange(card, true);
@@ -397,6 +422,30 @@ final class NativeControlPanelAdapter {
                     DiagnosticLog.w("HyperPods-X", "Native adaptive panel height unavailable", error);
                 }
             });
+        }
+        return true;
+    }
+
+    private void applyAdaptiveIcon(View adaptive) {
+        try {
+            Context host = adaptive.getContext();
+            String pkg = host.getPackageName();
+            int iconId = host.getResources().getIdentifier("tools_icon", "id", pkg);
+            int selected = host.getResources().getIdentifier("headset_control_select_item_text_selected", "color", pkg);
+            int unselected = host.getResources().getIdentifier("headset_control_select_item_text_unselected", "color", pkg);
+            if (iconId == 0 || selected == 0 || unselected == 0 ||
+                !(adaptive.findViewById(iconId) instanceof ImageView icon)) return;
+            Context module = host.createPackageContext(NativeControlWire.APP, 0);
+            int drawableId = module.getResources().getIdentifier("listening_adaptive", "drawable", NativeControlWire.APP);
+            if (drawableId == 0) return;
+            Drawable drawable = module.getDrawable(drawableId).mutate();
+            drawable.setTintList(new ColorStateList(
+                new int[][] {new int[] {android.R.attr.state_selected}, new int[0]},
+                new int[] {host.getColor(selected), host.getColor(unselected)}));
+            icon.setDuplicateParentStateEnabled(true);
+            icon.setImageDrawable(drawable);
+        } catch (PackageManager.NameNotFoundException | RuntimeException error) {
+            DiagnosticLog.w("HyperPods-X", "Native adaptive icon unavailable", error);
         }
     }
 
@@ -533,5 +582,6 @@ final class NativeControlPanelAdapter {
             }
             panels.clear();
         }
+        details.clear();
     }
 }

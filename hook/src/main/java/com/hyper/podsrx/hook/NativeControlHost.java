@@ -1,7 +1,9 @@
 package com.hyper.podsrx.hook;
 
+import android.app.BroadcastOptions;
 import android.app.PendingIntent;
 import android.bluetooth.BluetoothDevice;
+import android.content.ContentProvider;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -14,12 +16,11 @@ import io.github.libxposed.api.XposedModule;
 import java.util.Locale;
 import java.lang.reflect.Method;
 
-/** Projects the app-owned session into HyperOS's existing headset interfaces. */
+/** Projects live hub state into HyperOS headset cards on either AACP transport. */
 final class NativeControlHost {
     private static final String AUTHORITY = "com.android.bluetooth.ble.app.headsetdata.provider";
     private static final Uri STATE = Uri.parse("content://" + AUTHORITY + "/airpodsstate");
-    // This is a presentation template only. Never write it to AirpodsModel: doing
-    // so would let AirCoreManager open another AACP socket and race the app.
+    // Device Center's AirPods presentation template.
     private static final String TEMPLATE = "1B20";
     private final Context context;
     private final SharedPreferences preferences;
@@ -42,6 +43,8 @@ final class NativeControlHost {
         Method identity = state.getDeclaredMethod("isAppleHeadset", String.class, Context.class);
         Method stateRead = state.getDeclaredMethod("getAirPodsState", String.class, Context.class);
         Method providerCall = provider.getDeclaredMethod("call", String.class, String.class, Bundle.class);
+        // AirCore's AACP reports and the headset card's state record have independent sources.
+        // The hub can report valid identity and batteries while the ROM's card record is empty.
         module.hook(identity).intercept(chain ->
             host.matches((String) chain.getArg(0)) ? true : chain.proceed());
         module.hook(stateRead).intercept(chain ->
@@ -61,16 +64,25 @@ final class NativeControlHost {
             if (!"airpodsRepository".equals(chain.getArg(0))) return chain.proceed();
             Bundle request = (Bundle) chain.getArg(2);
             if (request == null) return chain.proceed();
+            String action = (String) chain.getArg(1);
+            String key = request.getString("extra_key", "");
+            if ("check_feature_support".equals(action) && !"NoiseControl".equals(key)) return chain.proceed();
             BluetoothDevice device;
             try { device = request.getParcelable(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class); }
             catch (RuntimeException malformed) { return chain.proceed(); }
             if (device == null || !host.matches(device.getAddress())) return chain.proceed();
+            if (host.usesNative(device.getAddress()) && !"hyperpods_spatial".equals(key)) {
+                // The extra MiLink button uses HyperPods' command encoding on the shared socket.
+                boolean adaptive = "send_command".equals(action) && "air_anc".equals(key)
+                    && "04".equals(request.getString("extra_value", ""));
+                ContentProvider endpoint = (ContentProvider) chain.getThisObject();
+                if (!adaptive || !"com.milink.service".equals(endpoint.getCallingPackage())) return chain.proceed();
+            }
             // Probe through the original read path, preserving BOTH its provider
-            // permission and repository package/signature policy. Never execute
-            // the original native send_command for this app-owned session.
+            // permission and repository package/signature policy.
             Object authorized = chain.proceed(new Object[] {"airpodsRepository", "get_state", new Bundle(request)});
             if (!(authorized instanceof Bundle)) return authorized;
-            Bundle answer = host.repository((String) chain.getArg(1), request);
+            Bundle answer = host.repository(action, request);
             return answer != null ? answer : chain.proceed();
         });
         host.register();
@@ -110,6 +122,11 @@ final class NativeControlHost {
         return matches;
     }
 
+    private boolean usesNative(String address) {
+        HubHost hub = HubHost.current();
+        return hub != null && hub.hasNativeAacp(address);
+    }
+
     private String[] state() {
         int charging = preferences.getInt("native_charging", 0);
         return new String[] {
@@ -129,7 +146,6 @@ final class NativeControlHost {
         String key = request.getString("extra_key", "");
         Bundle result = new Bundle(request);
         if ("check_feature_support".equals(action)) {
-            // In particular ConnectL2cap remains disabled for this app-owned device.
             result.putBoolean("extra_feature_support", "NoiseControl".equals(key) && preferences.getBoolean("panel_anc_available", false));
             return result;
         }
@@ -152,7 +168,8 @@ final class NativeControlHost {
             String value = request.getString("extra_value", "");
             boolean accepted = ("00".equals(value) || "01".equals(value)) &&
                 preferences.getBoolean("panel_spatial_available", false) &&
-                !preferences.getBoolean("panel_spatial_pending", false) && send("spatial", "01".equals(value) ? 1 : 0);
+                !preferences.getBoolean("panel_spatial_pending", false) &&
+                sendAudioFixed("01".equals(value));
             result.putInt("extra_command_state", accepted ? 1 : 0);
             return result;
         }
@@ -191,6 +208,18 @@ final class NativeControlHost {
         return null;
     }
 
+    private boolean sendAudioFixed(boolean enabled) {
+        BroadcastOptions options = BroadcastOptions.makeBasic();
+        options.setShareIdentityEnabled(true);
+        context.sendBroadcast(new Intent(BluetoothAudioWire.SET_FIXED)
+            .setPackage(BluetoothAudioWire.HOST)
+            .putExtra("address", preferences.getString("address", ""))
+            .putExtra("enabled", enabled), null, options.toBundle());
+        preferences.edit().putBoolean("panel_spatial_enabled", enabled).apply();
+        main.post(notify);
+        return true;
+    }
+
     private boolean send(String command, int value) {
         HubHost hub = HubHost.current();
         // The app hands this over when it joins the hub; it outlives the app's process.
@@ -220,7 +249,7 @@ final class NativeControlHost {
         try {
             context.getContentResolver().notifyChange(STATE, null, false);
             String address = preferences.getString("address", "");
-            if (!matches(address)) return;
+            if (usesNative(address) || !matches(address)) return;
             for (String key : new String[] {"air_anc", "air_wear_state_format"}) {
                 String value = read(key);
                 if (value == null || value.isEmpty()) continue;

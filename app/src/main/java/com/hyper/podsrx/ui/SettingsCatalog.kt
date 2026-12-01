@@ -155,7 +155,7 @@ internal object SettingsCatalog {
         SettingsSectionSpec("appearance", "外观", listOf("style", "language")),
         SettingsSectionSpec("popups", "弹窗与提醒", popupToggles.map(SettingsToggle::key)),
         SettingsSectionSpec("previews", null, listOf("batteryPreview", "islandPreview")),
-        SettingsSectionSpec("systemIntegration", "系统集成", listOf("nativeScope", "restartHosts", "overlayPermission", "bluetoothSettings")),
+        SettingsSectionSpec("systemIntegration", "系统集成", listOf("nativeScope", "restartHosts", "overlayPermission", "bluetoothSettings", "externalBridge")),
         SettingsSectionSpec("moduleInformation", null, listOf("connection", "diagnostics", "exportLogs", "about")),
     )
     fun moduleSection(key: String): SettingsSectionSpec = moduleSections.first { it.key == key }

@@ -29,6 +29,12 @@ class PodsService: Service() {
             val current=DeviceRepository.state.value.controls[id].orEmpty()
             instance?.control?.enqueue(id,Controls.valuesForWrite(id,value,current)) ?: DeviceRepository.message(R.string.connect_earbuds_first)
         }
+        internal fun enqueueBridgeNoiseMode(state: PodsState, mode: Int): ControlCommands.Admission {
+            val session = instance?.control ?: return ControlCommands.Admission.Rejected(ControlCommands.Rejection.NOT_CONNECTED)
+            val id = ControlCommands.MODE
+            return session.enqueue(id, Controls.valuesForWrite(id, mode, state.controls[id].orEmpty()), state,
+                reportRejection = false)
+        }
         fun pendingControlValue(id:Int):Int? = instance?.control?.pendingValue(id)
         fun setEqualizer(values:List<Int>) {instance?.control?.enqueue(EQ_COMMAND,values) ?: DeviceRepository.message(R.string.connect_earbuds_first)}
         fun previewPopup() {instance?.popup?.show(PopupReason.PREVIEW,preview=true)?:DeviceRepository.message(R.string.start_earbud_service_first)}
@@ -147,8 +153,9 @@ class PodsService: Service() {
         updateNotificationChannels()
         startForeground(10,notification(strings(R.string.connecting_airpods)))
         DeviceRepository.update{it.copy(running=true,message="",messageCode=0,messageControl=null,messageText=text(""))}
-        control=ControlSession(this,scope,controlListener)
-        spatial=SpatialAudio(this,write={packet->control.write(packet)},restartControl={control.restartForReadback()})
+        control=ControlSession(this,scope,hubClient,controlListener)
+        spatial=SpatialAudio(this,write={packet->control.write(packet)},restartControl={control.restartForReadback()},
+            usesNativeControl={control.usesNativeSocket})
         spatial.start()
         registerReceiver(systemReceiver,IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply{
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED);addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)

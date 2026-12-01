@@ -71,12 +71,13 @@ android {
     namespace = "com.hyper.podsrx"
     compileSdk = 37
     buildToolsVersion = "37.0.0"
+    ndkVersion = "27.1.12297006"
     defaultConfig {
         applicationId = "com.hyper.podsrx"
         minSdk = 37
         targetSdk = 37
-        versionCode = 60
-        versionName = "0.5.1-dev"
+        versionCode = 61
+        versionName = "0.6.0-dev"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
@@ -128,6 +129,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.2")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.16")
 }
 
 /** Host-owned fonts are copied only into generated APK assets. */

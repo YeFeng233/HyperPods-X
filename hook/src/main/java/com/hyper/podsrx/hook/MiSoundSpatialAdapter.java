@@ -1,27 +1,27 @@
 package com.hyper.podsrx.hook;
 
 import android.app.Activity;
+import android.app.BroadcastOptions;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.media.AudioManager;
-import android.media.Spatializer;
 import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 
-/** Mirrors explicit MiSound toggles to the bound A2DP output preference. */
+/** Routes the bound AirPods' MiSound toggle to the Bluetooth spatial effect. */
 final class MiSoundSpatialAdapter {
     private static final String TAG = "HyperPods-X";
     private static final String ACTIVITY = HubWire.SOUND_SETTINGS + ".HeadsetSettingsActivity";
     private static final long SUPPORTED_VERSION = 260917;
 
     private final SharedPreferences preferences;
-    private final SpatialOutputPreference outputPreference;
+    private final HubReader hub = HubReader.remote();
     private long hostVersion = -1;
 
-    private MiSoundSpatialAdapter(SharedPreferences preferences) throws ClassNotFoundException {
+    private MiSoundSpatialAdapter(SharedPreferences preferences) {
         this.preferences = preferences;
-        outputPreference = new SpatialOutputPreference();
     }
 
     static void install(XposedModule module, ClassLoader loader, SharedPreferences preferences) throws Exception {
@@ -37,7 +37,7 @@ final class MiSoundSpatialAdapter {
                 try {
                     if (getActivity.invoke(chain.getThisObject()) instanceof Activity activity &&
                             ACTIVITY.equals(activity.getClass().getName())) {
-                        adapter.applyOutputPreference(activity, (boolean) chain.getArg(0));
+                        if (adapter.applyOutputPreference(activity, (boolean) chain.getArg(0))) return null;
                     }
                 } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
                     DiagnosticLog.w(TAG, "MiSound AirPods spatial preference unavailable", error);
@@ -47,7 +47,7 @@ final class MiSoundSpatialAdapter {
         });
     }
 
-    private void applyOutputPreference(Activity activity, boolean enabled) throws ReflectiveOperationException {
+    private boolean applyOutputPreference(Activity activity, boolean enabled) {
         if (hostVersion < 0) {
             try {
                 hostVersion = activity.getPackageManager().getPackageInfo(HubWire.SOUND_SETTINGS, 0).getLongVersionCode();
@@ -58,27 +58,21 @@ final class MiSoundSpatialAdapter {
                 DiagnosticLog.w(TAG, "MiSound spatial click unsupported on version " + hostVersion);
             }
         }
-        if (hostVersion != SUPPORTED_VERSION || !preferences.getBoolean("enabled", false)) return;
+        if (hostVersion != SUPPORTED_VERSION || !preferences.getBoolean("enabled", false)) return false;
         String address = preferences.getString("address", "");
-        if (address.isEmpty()) return;
+        if (address.isEmpty()) return false;
 
         AudioManager audio = activity.getSystemService(AudioManager.class);
         if (audio == null || !SpatialOutputPreference.isBoundMediaOutput(audio, address)) {
             DiagnosticLog.i(TAG, "MiSound spatial toggle skipped: bound AirPods are not the sole A2DP media output");
-            return;
+            return false;
         }
-        Spatializer spatializer = audio.getSpatializer();
-        Object device = outputPreference.a2dpDevice(address);
-        if (outputPreference.isEnabled(spatializer, device) == enabled ||
-                !SpatialOutputPreference.isBoundMediaOutput(audio, address)) return;
-        // Apply the device preference before MiSound's global write so the app's
-        // Spatializer callback can read the updated preference.
-        outputPreference.setEnabled(spatializer, device, enabled);
-        if (outputPreference.isEnabled(spatializer, device) == enabled) {
-            DiagnosticLog.i(TAG, "MiSound set the AirPods spatial preference to " + enabled);
-        } else {
-            DiagnosticLog.w(TAG, "MiSound AirPods spatial preference was not confirmed for " + enabled);
-        }
+        if (!hub.getBoolean("panel_spatial_available", false)) return false;
+        BroadcastOptions options = BroadcastOptions.makeBasic();
+        options.setShareIdentityEnabled(true);
+        activity.sendBroadcast(new Intent(BluetoothAudioWire.SET_FIXED).setPackage(BluetoothAudioWire.HOST)
+            .putExtra("address", address).putExtra("enabled", enabled), null, options.toBundle());
+        return true;
     }
 
 }

@@ -1,247 +1,436 @@
 package com.hyper.podsrx.hook;
 
-import android.bluetooth.*;
-import android.content.*;
-import android.hardware.SensorManager;
+import android.bluetooth.BluetoothA2dp;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothCodecConfig;
+import android.bluetooth.BluetoothCodecStatus;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothProfile;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.media.AudioAttributes;
 import android.media.Spatializer;
-import android.os.*;
-import java.lang.reflect.*;
+import android.os.Binder;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.Parcel;
+import android.os.RemoteException;
+import android.os.SystemClock;
+import java.lang.reflect.Method;
 
-/** Owns only the explicitly requested, bound-device virtual head tracker. */
+/** Connects the app's spatial controls and pose stream to the A2DP encoder. */
 final class SpatialHost extends Binder {
+    private static final String TAG = "HyperPods-Audio";
+    private static final String ACTIVE_DEVICE_CHANGED = "android.bluetooth.a2dp.profile.action.ACTIVE_DEVICE_CHANGED";
+    private static final String CODEC_CHANGED = "android.bluetooth.a2dp.profile.action.CODEC_CONFIG_CHANGED";
+    private static final long POSE_TIMEOUT_MS = 800;
+
     private final Context context;
-    private final android.content.SharedPreferences preferences;
-    private final Handler handler=new Handler(Looper.getMainLooper());
+    private final SharedPreferences config;
+    private final SharedPreferences preferences;
+    private final Handler main = new Handler(Looper.getMainLooper());
     private final AudioManager audio;
-    private final Spatializer spatializer;
-    private final Class<?> attributesClass;
-    private final SpatialOutputPreference outputPreference;
-    private final SpatialRenderer renderer;
-    private volatile BluetoothProfile a2dp;
+    private final Spatializer system;
+    private final SpatialOutputPreference legacy;
     private final BluetoothAdapter adapter;
-    private BluetoothProfile profileProxy;
-    private boolean profilePending;
-    private BroadcastReceiver receiver;
-    private boolean receiverRegistered;
-    private volatile boolean closed;
-    private boolean cleanupComplete;
     private final int appUid;
-    private Object nativeController;
-    private String activeAddress="";
+    private final Method getActiveDevice;
+    private final Method getCodecStatus;
+    private final Method setCodecConfigPreference;
+    private Object routingListener;
+    private Method removeRoutingListener;
+    private BluetoothProfile profile;
+    private String address = "";
+    private String attempted = "";
+    private boolean fixed;
+    private boolean route;
+    private boolean codec;
+    private boolean available;
     private IBinder client;
     private IBinder.DeathRecipient death;
-    private long lastPose,sequence=-1;
-    private boolean previousTracker;
-    private int previousMode;
-    private String lastStatus;
+    private long sequence = -1;
+    private long lastPose;
+    private volatile boolean closed;
 
-    static void install(Context context,android.content.SharedPreferences preferences)throws Exception {
-        SpatialHost host=new SpatialHost(context,preferences);
-        ReloadLifecycle.add(host::close);
-        ReloadLifecycle.rejectWhile(host::busyForReload);
-        host.receiver=new BroadcastReceiver(){
-            @Override public void onReceive(Context c,Intent intent){
-                if(host.closed||!ReloadLifecycle.isActive()||!SpatialWire.ACTION.equals(intent.getAction()))return;
-                long age=SystemClock.elapsedRealtime()-intent.getLongExtra("created",0);
-                if(age<0||age>1000)return;
-                Bundle result=new Bundle();result.putBinder("bridge",host);
-                setResultExtras(result);setResultCode(1);
-            }
-        };
+    static SpatialHost install(Context context, SharedPreferences config)
+            throws ReflectiveOperationException, PackageManager.NameNotFoundException {
+        SpatialHost host = new SpatialHost(context, config);
         try {
-            context.registerReceiver(host.receiver,new IntentFilter(SpatialWire.ACTION),SpatialWire.PERMISSION,host.handler,Context.RECEIVER_EXPORTED);
-            host.receiverRegistered=true;
-            host.connectProfile();
-            host.renderer.start();
+            host.start();
+            return host;
         } catch (RuntimeException error) {
             host.close();
             throw error;
         }
-        DiagnosticLog.i("HyperPods-X","Spatial Binder bridge ready");
     }
-    private SpatialHost(Context c,android.content.SharedPreferences p)throws Exception {
-        context=c;lastStatus=HookStrings.get(c,R.string.hook_motion_bridge_ready);preferences=p;audio=c.getSystemService(AudioManager.class);
-        spatializer=audio.getSpatializer();outputPreference=new SpatialOutputPreference();attributesClass=outputPreference.attributesClass;
-        renderer=new SpatialRenderer(c,p,audio,spatializer,outputPreference);
-        appUid=c.getPackageManager().getPackageUid(SpatialWire.APP,0);
-        attachInterface(null,SpatialWire.DESCRIPTOR);
-        adapter=c.getSystemService(BluetoothManager.class).getAdapter();
+
+    private SpatialHost(Context context, SharedPreferences config)
+            throws ReflectiveOperationException, PackageManager.NameNotFoundException {
+        this.context = context;
+        this.config = config;
+        preferences = context.createDeviceProtectedStorageContext().getSharedPreferences("hyperpods_audio", 0);
+        audio = context.getSystemService(AudioManager.class);
+        system = audio.getSpatializer();
+        legacy = new SpatialOutputPreference();
+        adapter = context.getSystemService(BluetoothManager.class).getAdapter();
+        appUid = context.getPackageManager().getPackageUid(SpatialWire.APP, 0);
+        getActiveDevice = BluetoothA2dp.class.getMethod("getActiveDevice");
+        getCodecStatus = BluetoothA2dp.class.getMethod("getCodecStatus", BluetoothDevice.class);
+        setCodecConfigPreference = BluetoothA2dp.class.getMethod(
+            "setCodecConfigPreference", BluetoothDevice.class, BluetoothCodecConfig.class);
+        attachInterface(null, SpatialWire.DESCRIPTOR);
     }
-    private synchronized void connectProfile(){
-        profilePending=true;
-        if(!adapter.getProfileProxy(context,new BluetoothProfile.ServiceListener(){
-            @Override public void onServiceConnected(int profile,BluetoothProfile proxy){
-                synchronized(SpatialHost.this){
-                    profilePending=false;
-                    if(closed){adapter.closeProfileProxy(profile,proxy);return;}
-                    profileProxy=proxy;a2dp=proxy;
+
+    private final BroadcastReceiver bridge = new BroadcastReceiver() {
+        @Override public void onReceive(Context receiverContext, Intent intent) {
+            if (closed || !ReloadLifecycle.isActive()) return;
+            long age = SystemClock.elapsedRealtime() - intent.getLongExtra("created", 0);
+            if (age < 0 || age > 1000 || getSentFromUid() != appUid) return;
+            Bundle result = new Bundle();
+            result.putBinder("bridge", SpatialHost.this);
+            setResultExtras(result);
+            setResultCode(1);
+        }
+    };
+    private final BroadcastReceiver routes = new BroadcastReceiver() {
+        @Override public void onReceive(Context receiverContext, Intent intent) { refresh(); }
+    };
+    private final BroadcastReceiver renderPreference = new BroadcastReceiver() {
+        @Override public void onReceive(Context receiverContext, Intent intent) {
+            if (!closed && ReloadLifecycle.isActive() &&
+                    (HubWire.SOUND_SETTINGS.equals(getSentFromPackage()) ||
+                        HubWire.HOST.equals(getSentFromPackage()) ||
+                        "com.xiaomi.bluetooth".equals(getSentFromPackage()))) {
+                setFixedFromSystem(intent.getStringExtra("address"), intent.getBooleanExtra("enabled", false));
+            }
+        }
+    };
+    private final SharedPreferences.OnSharedPreferenceChangeListener configListener = (ignored, key) -> {
+        if (key == null || "address".equals(key) || "enabled".equals(key)) main.post(this::refresh);
+    };
+    private final AudioManager.OnModeChangedListener modeListener = ignored -> refresh();
+    private final AudioDeviceCallback devices = new AudioDeviceCallback() {
+        @Override public void onAudioDevicesAdded(AudioDeviceInfo[] outputs) { refresh(); }
+        @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] outputs) { refresh(); }
+    };
+    private final BluetoothProfile.ServiceListener profileListener = new BluetoothProfile.ServiceListener() {
+        @Override public void onServiceConnected(int type, BluetoothProfile connected) {
+            synchronized (SpatialHost.this) {
+                if (closed) {
+                    adapter.closeProfileProxy(type, connected);
+                    return;
+                }
+                profile = connected;
+                refresh();
+            }
+        }
+        @Override public void onServiceDisconnected(int type) {
+            synchronized (SpatialHost.this) {
+                profile = null;
+                refresh();
+            }
+        }
+    };
+    private final Runnable watchdog = new Runnable() {
+        @Override public void run() {
+            synchronized (SpatialHost.this) {
+                if (client == null) return;
+                if (SystemClock.elapsedRealtime() - lastPose > POSE_TIMEOUT_MS) {
+                    stopTracking();
+                } else {
+                    refresh();
+                    if (client != null) main.postDelayed(this, 250);
                 }
             }
-            @Override public void onServiceDisconnected(int profile){
-                synchronized(SpatialHost.this){a2dp=null;if(!closed)stopAsync();}
-            }
-        },BluetoothProfile.A2DP))profilePending=false;
-    }
-    private synchronized boolean busyForReload(){
-        return !cleanupComplete&&(profilePending||!activeAddress.isEmpty()||nativeController!=null);
-    }
-    private synchronized void close(){
-        if(cleanupComplete)return;
-        // Normally rejected by the preflight guard. Catch an intervening Binder START
-        // as well, so native tracking is never abandoned by an unloaded generation.
-        if(!activeAddress.isEmpty()||nativeController!=null)
-            throw new IllegalStateException("Spatial session became active during reload");
-        closed=true;
-        if(receiverRegistered){context.unregisterReceiver(receiver);receiverRegistered=false;}
-        receiver=null;
-        stop();
-        renderer.close();
-        handler.removeCallbacksAndMessages(null);
-        BluetoothProfile proxy=profileProxy;
-        if(proxy!=null)adapter.closeProfileProxy(BluetoothProfile.A2DP,proxy);
-        profileProxy=null;a2dp=null;
-        cleanupComplete=true;
-    }
-    private void stopAsync(){if(!closed)handler.post(()->{synchronized(this){if(!closed)stop();}});}
-    private Object attrs(String address)throws Exception {
-        return outputPreference.a2dpDevice(address);
-    }
-    private Object call(String name,Class<?>[] types,Object...values)throws Exception {
-        return spatializer.getClass().getMethod(name,types).invoke(spatializer,values);
-    }
-    private boolean routeMatches(String address){
-        try {
-            BluetoothProfile profile=a2dp;
-            if(profile==null)return false;
-            BluetoothDevice active=(BluetoothDevice)profile.getClass().getMethod("getActiveDevice").invoke(profile);
-            return active!=null&&address.equalsIgnoreCase(active.getAddress());
-        }catch(Exception error){return false;}
-    }
-    private boolean compatible(Object attr)throws Exception {
-        return outputPreference.isEnabled(spatializer,attr);
-    }
-    private synchronized Bundle execute(int code,Bundle request)throws Exception {
-        if(cleanupComplete){
-            Bundle retired=new Bundle();
-            retired.putBoolean("ok",false);
-            retired.putBoolean("bridgeRetired",true);
-            retired.putString("status",HookStrings.get(context, R.string.hook_motion_bridge_updated));
-            return retired;
         }
-        if(closed||!ReloadLifecycle.isActive())throw new IllegalStateException(HookStrings.get(context, R.string.hook_motion_bridge_updated));
-        if((code==SpatialWire.START||code==SpatialWire.FIXED)&&!ReloadLifecycle.canStartOperation())
-            throw new IllegalStateException(HookStrings.get(context, R.string.hook_module_updating));
-        String address=request.getString("address","");
-        if(!BluetoothAdapter.checkBluetoothAddress(address)||!address.equalsIgnoreCase(preferences.getString("address","")))
-            throw new SecurityException(HookStrings.get(context, R.string.hook_bound_earbuds_only));
-        Object attr=attrs(address);
-        if(code==SpatialWire.QUERY){
-            Bundle b=new Bundle();b.putBoolean("ok",true);
-            b.putBoolean("compatible",compatible(attr));b.putBoolean("route",routeMatches(address));
-            b.putBoolean("hasTracker",(Boolean)call("hasHeadTracker",new Class<?>[]{attributesClass},attr));
-            b.putBoolean("trackerEnabled",(Boolean)call("isHeadTrackerEnabled",new Class<?>[]{attributesClass},attr));
-            b.putInt("actualMode",(Integer)call("getHeadTrackingMode",new Class<?>[0]));
-            b.putInt("desiredMode",(Integer)call("getDesiredHeadTrackingMode",new Class<?>[0]));
-            b.putBoolean("nativeActive",!activeAddress.isEmpty());b.putString("status",lastStatus);return b;
-        }
-        if(code==SpatialWire.FIXED){
-            if(!routeMatches(address))throw new IllegalStateException(HookStrings.get(context, R.string.hook_connect_and_select_output));
-            stop();
-            boolean enabled=request.getBoolean("enabled");
-            outputPreference.setEnabled(spatializer,attr,enabled);
-            if(enabled)call("setDesiredHeadTrackingMode",new Class<?>[]{int.class},-1);
-            renderer.sync();
-            lastStatus=enabled?HookStrings.get(context, R.string.hook_fixed_spatial_enabled):HookStrings.get(context, R.string.hook_spatial_disabled);
-        }else if(code==SpatialWire.START){
-            if(!routeMatches(address))throw new IllegalStateException(HookStrings.get(context, R.string.hook_earbuds_not_current_output));
-            if(audio.getMode()!=AudioManager.MODE_NORMAL)throw new IllegalStateException(HookStrings.get(context, R.string.hook_tracking_paused_call));
-            if(!compatible(attr))throw new IllegalStateException(HookStrings.get(context, R.string.hook_enable_fixed_spatial_first));
-            stop();
-            if(!context.getSystemService(SensorManager.class).getDynamicSensorList(37).isEmpty())
-                throw new IllegalStateException(HookStrings.get(context, R.string.hook_other_head_sensor_active));
-            IBinder token=request.getBinder("client");if(token==null)throw new SecurityException(HookStrings.get(context, R.string.hook_session_owner_missing));
-            previousTracker=(Boolean)call("isHeadTrackerEnabled",new Class<?>[]{attributesClass},attr);
-            previousMode=(Integer)call("getDesiredHeadTrackingMode",new Class<?>[0]);
-            Class<?> nativeClass=Class.forName("com.android.bluetooth.ble.app.headset.Spatialcontroller",true,context.getClassLoader());
-            nativeController=nativeClass.getConstructor().newInstance();
-            activeAddress=address;lastPose=SystemClock.elapsedRealtime();sequence=-1;
-            try {
-                // On this exact ROM the JNI boolean is an error flag: false after a full
-                // UHID_CREATE write, true on open/write failure (verified in libspatial).
-                boolean failed=(Boolean)nativeClass.getMethod("createspatialhid",String.class).invoke(nativeController,hidAddress(address));
-                if(failed)throw new IllegalStateException(HookStrings.get(context, R.string.hook_virtual_sensor_creation_failed));
-                client=token;death=this::stopAsync;
-                token.linkToDeath(death,0);
-                call("setHeadTrackerEnabled",new Class<?>[]{boolean.class,attributesClass},true,attr);
-                call("setDesiredHeadTrackingMode",new Class<?>[]{int.class},1);
-            }catch(Throwable error){stop();throw error;}
-            lastStatus=HookStrings.get(context, R.string.hook_virtual_sensor_created);
-            handler.postDelayed(watchdog,500);
-            DiagnosticLog.i("HyperPods-X","Created native spatial head tracker");
-        }else if(code==SpatialWire.POSE){
-            if(activeAddress.isEmpty()||!address.equalsIgnoreCase(activeAddress))throw new IllegalStateException(HookStrings.get(context, R.string.hook_tracking_session_ended));
-            long age=SystemClock.elapsedRealtime()-request.getLong("captured",0);
-            long next=request.getLong("sequence",-1);
-            float[] v=request.getFloatArray("vector");
-            if(age<0||age>250||next<=sequence||v==null||v.length!=3)throw new IllegalArgumentException(HookStrings.get(context, R.string.hook_pose_stale_invalid));
-            double n=0;for(float x:v){if(!Float.isFinite(x))throw new IllegalArgumentException(HookStrings.get(context, R.string.hook_pose_invalid));n+=x*x;}
-            if(n>10.0)throw new IllegalArgumentException(HookStrings.get(context, R.string.hook_pose_out_of_range));
-            // ROM native code scales integer degrees to signed HID rotation-vector values.
-            // It reorders [yaw,pitch,roll] to [X,Y,Z]; provide the rotation vector in that order.
-            float degrees=(float)(180.0/Math.PI);
-            float[] nativeInput=new float[]{v[2]*degrees,v[0]*degrees,v[1]*degrees};
-            nativeController.getClass().getMethod("sendspatialdata",String.class,float[].class).invoke(nativeController,hidAddress(address),nativeInput);
-            sequence=next;lastPose=SystemClock.elapsedRealtime();
-        }else if(code==SpatialWire.STOP){stop();}
-        else throw new IllegalArgumentException(HookStrings.get(context, R.string.hook_unknown_bridge_command));
-        Bundle b=new Bundle();b.putBoolean("ok",true);b.putString("status",lastStatus);return b;
-    }
-    private final Runnable watchdog=new Runnable(){
-        @Override public void run(){synchronized(SpatialHost.this){
-            if(activeAddress.isEmpty())return;
-            if(SystemClock.elapsedRealtime()-lastPose>800||!routeMatches(activeAddress)||audio.getMode()!=AudioManager.MODE_NORMAL){
-                stop();lastStatus=HookStrings.get(context, R.string.hook_sensor_cleared_route_changed);return;
-            }
-            try {
-                Object device=attrs(activeAddress);
-                if((Boolean)call("hasHeadTracker",new Class<?>[]{attributesClass},device)&&
-                        !(Boolean)call("isHeadTrackerEnabled",new Class<?>[]{attributesClass},device))
-                    call("setHeadTrackerEnabled",new Class<?>[]{boolean.class,attributesClass},true,device);
-            }catch(Exception error){DiagnosticLog.w("HyperPods-X","Head tracker association is pending",error);}
-            handler.postDelayed(this,250);
-        }}
     };
-    private static String hidAddress(String address){return "0x"+address.replace(":","");}
-    private void stop(){
-        handler.removeCallbacks(watchdog);
-        String address=activeAddress;activeAddress="";
-        if(client!=null&&death!=null){try{client.unlinkToDeath(death,0);}catch(RuntimeException ignored){}}
-        client=null;death=null;
-        if(address.isEmpty())return;
-        try {nativeController.getClass().getMethod("destroyspatialhid",String.class).invoke(nativeController,hidAddress(address));}
-        catch(Throwable e){DiagnosticLog.w("HyperPods-X","Native head tracker cleanup failed",e);}
-        finally {nativeController=null;}
-        try {
-            call("setHeadTrackerEnabled",new Class<?>[]{boolean.class,attributesClass},previousTracker,attrs(address));
-            call("setDesiredHeadTrackingMode",new Class<?>[]{int.class},previousMode);
-        }catch(Throwable e){DiagnosticLog.w("HyperPods-X","Head tracker preference restore failed",e);}
-        lastStatus=HookStrings.get(context, R.string.hook_head_sensor_cleared);
-        DiagnosticLog.i("HyperPods-X","Destroyed native spatial head tracker");
+
+    private void start() {
+        context.registerReceiver(bridge, new IntentFilter(SpatialWire.ACTION), SpatialWire.PERMISSION,
+            main, Context.RECEIVER_EXPORTED);
+        context.registerReceiver(renderPreference, new IntentFilter(BluetoothAudioWire.SET_FIXED), null,
+            main, Context.RECEIVER_EXPORTED);
+        IntentFilter routeFilter = new IntentFilter(ACTIVE_DEVICE_CHANGED);
+        routeFilter.addAction(CODEC_CHANGED);
+        routeFilter.addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);
+        context.registerReceiver(routes, routeFilter, android.Manifest.permission.BLUETOOTH_PRIVILEGED,
+            main, Context.RECEIVER_EXPORTED);
+        config.registerOnSharedPreferenceChangeListener(configListener);
+        audio.addOnModeChangedListener(context.getMainExecutor(), modeListener);
+        audio.registerAudioDeviceCallback(devices, main);
+        observeMediaRoute();
+        refresh();
+        adapter.getProfileProxy(context, profileListener, BluetoothProfile.A2DP);
+        context.sendBroadcast(new Intent(BluetoothAudioWire.READY).setPackage(SpatialWire.APP));
+        DiagnosticLog.i(TAG, "Bluetooth audio bridge ready");
     }
-    @Override protected boolean onTransact(int code,Parcel data,Parcel reply,int flags)throws RemoteException {
-        if(code==INTERFACE_TRANSACTION){if(reply!=null)reply.writeString(SpatialWire.DESCRIPTOR);return true;}
-        if(Binder.getCallingUid()!=appUid)throw new SecurityException("Unsupported caller");
+
+    private void observeMediaRoute() {
+        try {
+            Class<?> listener = Class.forName("android.media.AudioManager$OnDevicesForAttributesChangedListener");
+            Method add = AudioManager.class.getMethod("addOnDevicesForAttributesChangedListener",
+                AudioAttributes.class, java.util.concurrent.Executor.class, listener);
+            removeRoutingListener = AudioManager.class.getMethod("removeOnDevicesForAttributesChangedListener", listener);
+            Object callback = java.lang.reflect.Proxy.newProxyInstance(listener.getClassLoader(), new Class<?>[]{listener},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "onDevicesForAttributesChanged" -> { refresh(); yield null; }
+                    case "equals" -> proxy == args[0];
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "toString" -> "HyperPods-X media route listener";
+                    default -> null;
+                });
+            add.invoke(audio, SpatialOutputPreference.MEDIA, context.getMainExecutor(), callback);
+            routingListener = callback;
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            DiagnosticLog.w(TAG, "Media route listener unavailable", error);
+        }
+    }
+
+    synchronized void refresh() {
+        if (closed || !ReloadLifecycle.isActive()) return;
+        String target = config.getBoolean("enabled", false) ? config.getString("address", "") : "";
+        if (!BluetoothAdapter.checkBluetoothAddress(target)) target = "";
+        if (!address.equals(target)) {
+            BluetoothAudioNative.setEnabled(false);
+            stopTracking();
+            address = target;
+            attempted = "";
+            fixed = preferences.getBoolean(BluetoothAudioWire.FIXED_PREFERENCE + ":" + address, false);
+            BluetoothAudioNative.setTarget(address.isEmpty() ? 0 : Long.parseLong(address.replace(":", ""), 16));
+        }
+        route = false;
+        codec = false;
+        available = false;
+        try {
+            BluetoothDevice active = profile == null ? null : (BluetoothDevice) getActiveDevice.invoke(profile);
+            if (active == null || !address.equalsIgnoreCase(active.getAddress())) {
+                attempted = "";
+                return;
+            }
+            route = audio.getMode() == AudioManager.MODE_NORMAL &&
+                SpatialOutputPreference.isBoundMediaOutput(audio, address);
+            BluetoothCodecStatus status = (BluetoothCodecStatus) getCodecStatus.invoke(profile, active);
+            if (status == null) return;
+            codec = BluetoothAudioCodecTypes.isAacEld(status.getCodecConfig());
+            if (!codec) {
+                BluetoothAudioNative.setEnabled(false);
+                if (route && !attempted.equals(address) && BluetoothAudioNative.installed()) {
+                    selectEld(active, status);
+                }
+                return;
+            }
+            int result = BluetoothAudioNative.status();
+            available = (result & BluetoothAudioNative.ENCODER_READY) != 0 &&
+                (result & BluetoothAudioNative.DOLBY_READY) != 0 && route && clearLegacyPreference();
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            DiagnosticLog.w(TAG, "Bluetooth audio route unavailable", error);
+        } finally {
+            if (!available || !fixed) {
+                if (client != null) stopTracking();
+                BluetoothAudioNative.setEnabled(false);
+            } else {
+                BluetoothAudioNative.setEnabled(true);
+            }
+        }
+    }
+
+    private void selectEld(BluetoothDevice active, BluetoothCodecStatus status) throws ReflectiveOperationException {
+        for (BluetoothCodecConfig candidate : status.getCodecsSelectableCapabilities()) {
+            if (!BluetoothAudioCodecTypes.isAacEld(candidate)) continue;
+            attempted = address;
+            BluetoothCodecConfig preferred = new BluetoothCodecConfig.Builder()
+                .setExtendedCodecType(candidate.getExtendedCodecType())
+                .setCodecPriority(1_000_001)
+                .setSampleRate(BluetoothCodecConfig.SAMPLE_RATE_48000)
+                .setBitsPerSample(BluetoothCodecConfig.BITS_PER_SAMPLE_16)
+                .setChannelMode(BluetoothCodecConfig.CHANNEL_MODE_STEREO)
+                .build();
+            setCodecConfigPreference.invoke(profile, active, preferred);
+            DiagnosticLog.i(TAG, "Requested AAC-ELD for the bound AirPods");
+            break;
+        }
+    }
+
+    /** Migrates the per-device preference once and suppresses duplicate system rendering. */
+    private boolean clearLegacyPreference() throws ReflectiveOperationException {
+        Object device = legacy.a2dpDevice(address);
+        boolean systemEnabled = legacy.isEnabled(system, device);
+        String migrated = BluetoothAudioWire.LEGACY_SPATIAL_CLEARED + ":" + address;
+        if (!preferences.getBoolean(migrated, false)) {
+            if (!preferences.edit().putBoolean(migrated, true)
+                    .putBoolean(BluetoothAudioWire.FIXED_PREFERENCE + ":" + address, systemEnabled).commit()) {
+                return false;
+            }
+            fixed = systemEnabled;
+        }
+        if (!systemEnabled) return true;
+        legacy.setEnabled(system, device, false);
+        return !legacy.isEnabled(system, device);
+    }
+
+    private synchronized void setFixedFromSystem(String target, boolean enabled) {
+        refresh();
+        if (target != null && target.equalsIgnoreCase(address) && available) setFixed(enabled);
+    }
+
+    private boolean setFixed(boolean enabled) {
+        if (!preferences.edit().putBoolean(BluetoothAudioWire.FIXED_PREFERENCE + ":" + address, enabled).commit()) {
+            return false;
+        }
+        fixed = enabled;
+        stopTracking();
+        BluetoothAudioNative.setEnabled(enabled && available);
+        return true;
+    }
+
+    private void startTracking(IBinder token) throws RemoteException {
+        stopTracking();
+        IBinder.DeathRecipient recipient = () -> main.post(() -> {
+            synchronized (SpatialHost.this) {
+                if (client == token) stopTracking();
+            }
+        });
+        token.linkToDeath(recipient, 0);
+        death = recipient;
+        client = token;
+        lastPose = SystemClock.elapsedRealtime();
+        sequence = -1;
+        main.postDelayed(watchdog, 250);
+    }
+
+    private void stopTracking() {
+        if (client != null) client.unlinkToDeath(death, 0);
+        client = null;
+        death = null;
+        main.removeCallbacks(watchdog);
+        BluetoothAudioNative.resetPose();
+    }
+
+    private boolean pose(Bundle request) {
+        if (client == null || !client.equals(request.getBinder("client"))) return false;
+        long captured = request.getLong("captured", 0);
+        long age = SystemClock.elapsedRealtime() - captured;
+        long next = request.getLong("sequence", -1);
+        float[] vector = request.getFloatArray("vector");
+        if (age < 0 || age > 250 || next <= sequence || vector == null || vector.length != 3) return false;
+        double norm = 0;
+        for (float angle : vector) {
+            if (!Float.isFinite(angle)) return false;
+            norm += angle * angle;
+        }
+        if (norm > 10.0) return false;
+        BluetoothAudioNative.setPose(vector[0], vector[1], vector[2], captured);
+        sequence = next;
+        lastPose = SystemClock.elapsedRealtime();
+        return true;
+    }
+
+    private synchronized Bundle execute(int operation, Bundle request) throws RemoteException {
+        if (closed || !ReloadLifecycle.isActive()) return status(false, R.string.hook_motion_bridge_updated);
+        if (operation != SpatialWire.POSE) refresh();
+        String target = request.getString("address", "");
+        if (address.isEmpty() || !address.equalsIgnoreCase(target)) {
+            return status(false, R.string.hook_bound_earbuds_only);
+        }
+        if (operation == SpatialWire.POSE) {
+            return pose(request) ? status(true, 0) : status(false, R.string.hook_pose_stale_invalid);
+        }
+        if (operation == SpatialWire.STOP) {
+            if (client != null && client.equals(request.getBinder("client"))) stopTracking();
+            return status(true, 0);
+        }
+        if (operation == SpatialWire.FIXED) {
+            boolean enabled = request.getBoolean("enabled");
+            if (enabled && !available) return status(false, unavailableStatus());
+            return setFixed(enabled) ? status(true, 0) : status(false, R.string.hook_audio_preference_failed);
+        }
+        if (operation == SpatialWire.START) {
+            IBinder token = request.getBinder("client");
+            if (!available) return status(false, unavailableStatus());
+            if (!fixed) return status(false, R.string.hook_enable_fixed_spatial_first);
+            if (token == null) return status(false, R.string.hook_session_owner_missing);
+            startTracking(token);
+            return status(true, 0);
+        }
+        if (operation != SpatialWire.QUERY) return status(false, R.string.hook_unknown_bridge_command);
+        int nativeStatus = BluetoothAudioNative.status();
+        Bundle response = status(true, available ? 0 : unavailableStatus());
+        response.putBoolean("route", route);
+        response.putBoolean("available", available);
+        response.putBoolean("compatible", fixed);
+        response.putBoolean("enabled", fixed && available);
+        response.putBoolean("rendering", fixed && available && (nativeStatus & BluetoothAudioNative.RENDERING) != 0);
+        response.putBoolean("nativeActive", client != null);
+        response.putBoolean("headAvailable", client != null && (nativeStatus & BluetoothAudioNative.TRACKING) != 0);
+        response.putString(BluetoothAudioWire.QUERY, codec ? "AAC-ELD" : "");
+        return response;
+    }
+
+    private int unavailableStatus() {
+        if (!BluetoothAudioNative.installed()) return R.string.hook_audio_stack_unavailable;
+        if (!route) return R.string.hook_connect_and_select_output;
+        return codec ? R.string.hook_dolby_not_ready : R.string.hook_aac_eld_not_ready;
+    }
+
+    private Bundle status(boolean ok, int resource) {
+        Bundle response = new Bundle();
+        response.putBoolean("ok", ok);
+        if (resource != 0) response.putString("status", HookStrings.get(context, resource));
+        return response;
+    }
+
+    private synchronized void close() {
+        closed = true;
+        BluetoothAudioNative.setEnabled(false);
+        BluetoothAudioNative.setTarget(0);
+        stopTracking();
+        config.unregisterOnSharedPreferenceChangeListener(configListener);
+        try { context.unregisterReceiver(bridge); } catch (IllegalArgumentException ignored) {}
+        try { context.unregisterReceiver(renderPreference); } catch (IllegalArgumentException ignored) {}
+        try { context.unregisterReceiver(routes); } catch (IllegalArgumentException ignored) {}
+        audio.removeOnModeChangedListener(modeListener);
+        audio.unregisterAudioDeviceCallback(devices);
+        if (routingListener != null) {
+            try { removeRoutingListener.invoke(audio, routingListener); }
+            catch (ReflectiveOperationException | RuntimeException error) {
+                DiagnosticLog.w(TAG, "Media route listener removal failed", error);
+            }
+        }
+        if (profile != null) adapter.closeProfileProxy(BluetoothProfile.A2DP, profile);
+        profile = null;
+        main.removeCallbacksAndMessages(null);
+    }
+
+    @Override protected boolean onTransact(int operation, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (operation == INTERFACE_TRANSACTION) return super.onTransact(operation, data, reply, flags);
+        if (Binder.getCallingUid() != appUid) throw new SecurityException("Unsupported caller");
         data.enforceInterface(SpatialWire.DESCRIPTOR);
-        Bundle request=data.readBundle(getClass().getClassLoader());data.enforceNoDataAvail();
+        Bundle request = data.readBundle(getClass().getClassLoader());
+        data.enforceNoDataAvail();
+        long identity = Binder.clearCallingIdentity();
         Bundle response;
-        long identity=Binder.clearCallingIdentity();
-        try {response=execute(code,request==null?new Bundle():request);}
-        catch(Throwable error){
-            Throwable reason=error instanceof InvocationTargetException&&error.getCause()!=null?error.getCause():error;
-            response=new Bundle();response.putBoolean("ok",false);response.putString("status",reason.getClass().getSimpleName()+": "+reason.getMessage());
-            if(code!=SpatialWire.POSE)DiagnosticLog.w("HyperPods-X","Spatial bridge request failed",reason);
-        }finally{Binder.restoreCallingIdentity(identity);}
-        if(reply!=null){reply.writeNoException();reply.writeBundle(response);}return true;
+        try {
+            response = execute(operation, request == null ? Bundle.EMPTY : request);
+        } catch (RuntimeException | RemoteException error) {
+            DiagnosticLog.w(TAG, "Bluetooth audio bridge request failed", error);
+            response = status(false, R.string.hook_audio_request_failed);
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+        if (reply != null) {
+            reply.writeNoException();
+            reply.writeBundle(response);
+        }
+        return true;
     }
 }

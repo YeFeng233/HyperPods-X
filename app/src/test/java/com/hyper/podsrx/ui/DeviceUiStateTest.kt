@@ -98,11 +98,12 @@ class DeviceUiStateTest {
     }
 
     @Test fun trackingRequiresConnectionRouteBridgeAndCalibration() {
-        val ready = SpatialState(route = true, bridge = true, calibrated = true)
+        val ready = SpatialState(route = true, bridge = true, available = true, calibrated = true)
         assertTrue(ready.spatialPresentation(true, strings = strings).trackingEnabled)
         assertFalse(ready.spatialPresentation(false, strings = strings).trackingEnabled)
         assertFalse(ready.copy(route = false).spatialPresentation(true, strings = strings).trackingEnabled)
         assertFalse(ready.copy(bridge = false).spatialPresentation(true, strings = strings).trackingEnabled)
+        assertFalse(ready.copy(available = false).spatialPresentation(true, strings = strings).trackingEnabled)
         assertFalse(ready.copy(calibrated = false).spatialPresentation(true, strings = strings).trackingEnabled)
         assertFalse(ready.copy(calibrationMode = true).spatialPresentation(true, strings = strings).trackingEnabled)
         assertFalse(ready.copy(stopping = true).spatialPresentation(true, strings = strings).trackingEnabled)
@@ -116,7 +117,7 @@ class DeviceUiStateTest {
     }
 
     @Test fun fixedAndOffDoNotRequireHeadTrackingCalibration() {
-        val value = SpatialState(route = true, bridge = true).spatialPresentation(true, strings = strings)
+        val value = SpatialState(route = true, bridge = true, available = true).spatialPresentation(true, strings = strings)
         assertTrue(value.fixedEnabled)
         assertTrue(value.offEnabled)
         assertFalse(value.trackingEnabled)
@@ -132,7 +133,7 @@ class DeviceUiStateTest {
     }
 
     @Test fun pendingTrackingDoesNotPretendTheTrackerIsAlreadyRunning() {
-        val state = SpatialState(route = true, bridge = true, calibrated = true, compatible = true,
+        val state = SpatialState(route = true, bridge = true, available = true, calibrated = true, compatible = true,
             trackingRequested = true, trackingStarting = true, requestedMode = SpatialMode.HEAD_TRACKING)
         val value = state.spatialPresentation(true, strings = strings)
         assertEquals(SpatialMode.FIXED, value.selected)
@@ -142,7 +143,7 @@ class DeviceUiStateTest {
     }
 
     @Test fun modeChangesAndCalibrationCannotOverlap() {
-        val ready = SpatialState(route = true, bridge = true, calibrated = true)
+        val ready = SpatialState(route = true, bridge = true, available = true, calibrated = true)
         for (state in listOf(ready.copy(modeChanging = true, requestedMode = SpatialMode.FIXED),
             ready.copy(stopping = true), ready.copy(calibrationMode = true))) {
             val value = state.spatialPresentation(true, strings = strings)

@@ -24,7 +24,7 @@
 - **小米蓝牙扩展**：`/system_ext/app/BluetoothExtension/BluetoothExtension.apk`（版本 17 / code 37）
   - 动态快连插件：`preloadedFeature`（版本 `1.14@1`）
 - **蓝牙服务**：`com.android.bluetooth`（位于 `com.android.bt` APEX，版本 17 / code 37）
-- **空间渲染库**：`/system_ext/lib64/libspatial.so`
+- **空间渲染**：蓝牙进程通过 `android.hardware.audio.effect.IFactory/default` 调用 Dolby Audio Effect HAL。系统蓝牙 APEX 提供 AAC-ELD 软件编码器所需的 FDK AAC 接口。
 
 ---
 

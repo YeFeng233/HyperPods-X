@@ -2,6 +2,14 @@
 
 HyperPods-X is distributed under GPL-3.0-or-later. The complete license is in `LICENSE`.
 
+The AAC-ELD codec registration, FDK encoder adapter, packetization and Dolby
+Audio Effect HAL client in `hook/src/main/cpp/codecinjector` are based on
+CodecInjector 1.0.5, commit `c9230b3575843b2336eedf4069aed655911d2873`.
+Copyright (C) 2026 wxxsfxyzm. CodecInjector is distributed under GPL-3.0-or-later.
+See `CodecInjector.txt` for the upstream GPLv3 section 7 permission and the
+0BSD terms for xz-embedded. AOSP audio effect AIDL and Binder NDK helpers
+are licensed under Apache 2.0.
+
 The optional iOS settings interface is adapted from NEORUAA/HyperPods-X PR #1,
 commit `ae9fa5ec8028e94e0dbbf8243228387756edd78e`, under GPL-3.0-or-later.
 It includes the iOS pages, listening-control state handling, media-volume controller,

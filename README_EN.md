@@ -39,17 +39,17 @@ HyperPods-X is a system-level AirPods integration module (Android app + LSPosed 
 
 ## Spatial Audio & Dynamic Head Tracking
 
-HyperPods-X reads 6-axis motion data from AirPods sensors and bridges it into the HyperOS system Spatializer renderer:
+On arm64 HyperOS 4, HyperPods-X negotiates 48 kHz stereo AAC-ELD for the bound AirPods when they advertise support. The Bluetooth process runs the device's Dolby audio effect before encoding.
 
 | Mode | Behavior | Calibration |
 | --- | --- | --- |
-| **Off** | Disables Spatial Audio rendering and releases attitude/head-tracking sensors | None |
-| **Fixed** | Enables native HyperOS Spatial Audio rendering (soundstage stays fixed relative to head movement) | None |
-| **Head Tracking** | Streams real-time earbud orientation to the system head tracker, anchoring audio sources in physical space | 3-axis calibration required |
+| **Off** | Encodes PCM directly and ends the earbud motion subscription | None |
+| **Fixed** | Applies fixed Dolby binaural rendering to stereo PCM | None |
+| **Head Tracking** | Sends calibrated earbud orientation to the Dolby renderer | 3-axis calibration required |
 
 For first-time Head Tracking use, complete the guided 3-axis calibration (turn right, look up, tilt side) in **Head Tracking & Calibration**. If your phone or seating position shifts during daily use, tap **Face Your Phone and Recenter** to realign.
 
-> Spatial Audio relies on the HyperOS system rendering engine. Effective multichannel output depends on the media player, audio format, and system support. See [Spatial Audio Notes](docs/SPATIAL-AUDIO-TEST.md) for details.
+The renderer receives stereo PCM from the Bluetooth audio path. See [Spatial Audio Notes](docs/SPATIAL-AUDIO-TEST.md) for device compatibility and verification.
 
 ---
 
@@ -59,11 +59,12 @@ For first-time Head Tracking use, complete the guided 3-axis calibration (turn r
 2. **Enable LSPosed Scopes**: Activate HyperPods-X in an LSPosed build supporting libxposed API 102 and select the following scopes:
    - **Settings** (`com.android.settings`)
    - **System UI** (`com.android.systemui`)
+   - **Bluetooth** (`com.android.bluetooth`) for AAC-ELD and Dolby spatial audio
    - **Xiaomi Bluetooth** (`com.xiaomi.bluetooth`)
    - **Device Interconnectivity** (`com.milink.service`)
    - **Security** (`com.miui.securitycenter`)
    - **Sound Effects** (`com.miui.misound`)
-   > After first activation or module updates, reboot your device or tap **Restart Scopes** in **More Settings** so system hosts load the updated code.
+   > Toggle system Bluetooth off and on after enabling the Bluetooth scope or updating its audio code. Use **Restart Scopes** in **More Settings** for the remaining hosts.
 3. **Grant Permissions**: Open HyperPods-X, grant **Nearby Devices** and **Notifications** permissions, and allow unrestricted background execution for AACP control, ear detection, and Spatial Audio services.
 4. **Connect**: Tap **Connect Earbuds** to begin. Afterwards, you can also open settings directly from System Bluetooth Settings.
 

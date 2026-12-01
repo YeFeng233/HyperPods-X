@@ -2,7 +2,22 @@ plugins { id("com.android.library") }
 android {
     namespace = "com.hyper.podsrx.hook"
     compileSdk = 37
-    defaultConfig { minSdk = 37 }
+    ndkVersion = "27.1.12297006"
+    defaultConfig {
+        minSdk = 37
+        externalNativeBuild {
+            cmake {
+                abiFilters += "arm64-v8a"
+                arguments += "-DANDROID_STL=c++_static"
+            }
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21

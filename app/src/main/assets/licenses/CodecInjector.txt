@@ -1,0 +1,39 @@
+CodecInjector 1.0.5
+https://github.com/wxxsfxyzm/CodecInjector/tree/c9230b3575843b2336eedf4069aed655911d2873
+
+Copyright (C) 2026 wxxsfxyzm
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the License,
+or (at your option) any later version. It is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+PURPOSE. See [LICENSE](LICENSE) for details, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for
+the third-party components.
+
+### Additional permission under GNU GPL version 3 section 7
+
+If you modify this Program, or any covered work, by linking or combining it with libraries, services
+and applications that are part of the Android system or the device vendor's system image or that the Program runs inside of
+(including the Bluetooth stack, the audio HAL and its audio effects such as the Dolby Spatializer,
+Android Settings and the Galaxy Buds manager application), or with a modified version of any of
+those, containing parts covered by the terms of their own licenses, the licensors of this Program
+grant you additional permission to convey the resulting work. Corresponding Source for a non-source
+form of such a combination need not include the source code of those libraries, services and
+applications; it shall include the source code for the parts of this Program used as well as that of
+the covered work.
+
+xz-embedded
+
+Copyright (C) The XZ Embedded authors and contributors
+
+Permission to use, copy, modify, and/or distribute this
+software for any purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
+WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL
+THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR
+CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
+NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.

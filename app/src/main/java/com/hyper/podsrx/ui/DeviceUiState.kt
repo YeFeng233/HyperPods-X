@@ -110,8 +110,8 @@ internal fun SpatialState.spatialPresentation(connected: Boolean, strings: Strin
     val ready = connected && route && bridge && idle
     return SpatialPresentation(
         selected = mode,
-        fixedEnabled = ready,
-        trackingEnabled = ready && calibrated && !trackingStarting,
+        fixedEnabled = ready && available,
+        trackingEnabled = ready && available && calibrated && !trackingStarting,
         offEnabled = idle && (ready || trackingRequested || nativeActive),
         description = when {
             modeChanging -> strings(R.string.switching_to_mode, requestedMode?.label(strings) ?: strings(R.string.selected_mode))
@@ -119,7 +119,8 @@ internal fun SpatialState.spatialPresentation(connected: Boolean, strings: Strin
             trackingStarting -> strings(R.string.tracking_starting_face_phone)
             nativeActive -> strings(R.string.tracking_active_description)
             !connected || !route -> strings(R.string.spatial_connect_and_wear)
-            !bridge -> strings(R.string.connecting_system_spatial)
+            !bridge -> status.ifEmpty { strings(R.string.connecting_system_spatial) }
+            !available -> status.ifEmpty { strings(if (codec.isEmpty()) R.string.spatial_waiting_for_aac_eld else R.string.spatial_dolby_unavailable) }
             calibrationMode -> strings(R.string.calibration_blocks_modes)
             !calibrated -> strings(R.string.spatial_calibration_required)
             mode == SpatialMode.FIXED -> strings(R.string.spatial_fixed_description)

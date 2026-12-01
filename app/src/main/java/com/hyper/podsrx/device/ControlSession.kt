@@ -17,7 +17,6 @@ import com.hyper.podsrx.protocol.ControlCommands
 import com.hyper.podsrx.protocol.ControlCommands.Command
 import com.hyper.podsrx.protocol.Event
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
@@ -30,11 +29,16 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 
 /**
- * The AACP control channel: one L2CAP socket at a time, its handshake and reconnects, and the
- * setting writes queued on it. The rules for those writes live in [ControlCommands].
+ * Consumes the ROM's AACP reports when its socket is available. The direct transport is used
+ * for devices the ROM declines. Setting writes use the transport that supplied the current state.
  */
 @SuppressLint("MissingPermission")
-class ControlSession(private val context:Context,private val scope:CoroutineScope,private val listener:Listener) {
+class ControlSession(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val hub: HubClient,
+    private val listener: Listener
+) {
     private val strings = context.stringResolver()
     interface Listener {
         fun onOpened(wasReadback:Boolean)
@@ -45,9 +49,15 @@ class ControlSession(private val context:Context,private val scope:CoroutineScop
         fun onAccepted(command:Command)
     }
 
-    @Volatile private var socket:BluetoothSocket?=null
+    private sealed interface Transport {
+        val sequence: Long
+        class Native(override val sequence: Long, val link: HubClient.NativeAacp) : Transport
+        class Direct(override val sequence: Long, val socket: BluetoothSocket) : Transport
+    }
+
+    @Volatile private var transport: Transport? = null
     private val sessionSequence=AtomicLong()
-    private val sessionIds=ConcurrentHashMap<BluetoothSocket,Long>()
+    private val nativeHandoffRequested=AtomicBoolean(false)
     private val outbox=Channel<Command>(Channel.UNLIMITED)
     private val reconnect=Channel<Unit>(Channel.CONFLATED)
     private val commands=ControlCommands(Controls::allowed,object:ControlCommands.Effects {
@@ -69,7 +79,7 @@ class ControlSession(private val context:Context,private val scope:CoroutineScop
         }
     })
 
-    val isOpen:Boolean get()=socket!=null
+    val usesNativeSocket: Boolean get() = transport is Transport.Native
     /** Follows the ACL broadcasts; used where the stack cannot be asked. */
     @Volatile private var linked=false
 
@@ -105,45 +115,65 @@ class ControlSession(private val context:Context,private val scope:CoroutineScop
         runCatching{HiddenApiBypass.invoke(BluetoothDevice::class.java,device,"isConnected") as Boolean}.getOrDefault(linked)
 
     fun start() {
+        scope.launch {
+            hub.nativeAacp.collect { native ->
+                if (native != null && hub.nativeAacp.value === native) closeSocket()
+                requestReconnect()
+            }
+        }
         scope.launch{sendLoop()}
         scope.launch{connectLoop()}
     }
 
     fun close() {
         outbox.close()
-        runCatching{socket?.close()};socket=null
+        closeSocket()
+        transport = null
     }
 
-    fun enqueue(id:Int,values:List<Int>) {
-        val s=DeviceRepository.state.value
-        val view=ControlCommands.View(s.connected,s.controlRefreshUntil!=0L,s.controls,s.pending,s.equalizer)
-        when(val admission=commands.enqueue(id,values,view)) {
-            is ControlCommands.Admission.Rejected -> DeviceRepository.message(when(admission.reason) {
+    internal fun enqueue(
+        id: Int, values: List<Int>, state: PodsState = DeviceRepository.state.value, reportRejection: Boolean = true
+    ): ControlCommands.Admission {
+        val view = ControlCommands.View(state.connected, state.controlRefreshUntil != 0L, state.controls, state.pending, state.equalizer)
+        val admission = commands.enqueue(id, values, view)
+        if (admission is ControlCommands.Admission.Rejected && reportRejection) {
+            DeviceRepository.message(when (admission.reason) {
                 ControlCommands.Rejection.NOT_CONNECTED -> R.string.control_not_connected
                 ControlCommands.Rejection.READING_BACK -> R.string.reading_settings_wait
                 ControlCommands.Rejection.ADAPTIVE_NOT_READY -> R.string.wait_adaptive_readback
                 ControlCommands.Rejection.MODE_WHILE_ADAPTIVE -> R.string.wait_noise_command
                 ControlCommands.Rejection.NOT_ALLOWED -> R.string.setting_not_writable
             })
-            is ControlCommands.Admission.Accepted -> if(outbox.trySend(admission.command).isFailure)commands.complete(admission.command)
-            ControlCommands.Admission.Unchanged -> Unit
         }
+        if (admission is ControlCommands.Admission.Accepted && outbox.trySend(admission.command).isFailure) {
+            commands.complete(admission.command)
+            return ControlCommands.Admission.Rejected(ControlCommands.Rejection.NOT_CONNECTED)
+        }
+        return admission
     }
 
     /** Read alongside observable state.pending; the wish survives a readback reconnect. */
     fun pendingValue(id:Int):Int? = commands.desiredValue(id)
 
     fun requestReconnect() { reconnect.trySend(Unit) }
-    fun reconnectIfClosed() { if(socket==null)reconnect.trySend(Unit) }
-    fun closeSocket() { runCatching{socket?.close()} }
-    fun reconnectNow() { closeSocket();reconnect.trySend(Unit) }
+    fun reconnectIfClosed() { if (transport == null) requestReconnect() }
+    fun closeSocket() { (transport as? Transport.Direct)?.let { runCatching { it.socket.close() } } }
 
-    /** Reopens the channel so the headset reports every setting again. */
-    fun restartForReadback() { prepareReadback();reconnectNow() }
+    fun reconnectNow() {
+        val current = transport
+        if (current is Transport.Native) scope.launch { requestNativeReports(current) }
+        else { closeSocket(); requestReconnect() }
+    }
+
+    /** Requests a new report on the shared socket or reopens the direct transport. */
+    fun restartForReadback() {
+        if (transport is Transport.Direct) prepareReadback()
+        reconnectNow()
+    }
 
     fun write(packet:ByteArray):Boolean {
-        val channel=socket ?: return false
-        return runCatching{synchronized(channel){channel.outputStream.write(packet);channel.outputStream.flush()};true}.getOrDefault(false)
+        val current = transport ?: return false
+        return runCatching { write(current, packet) }.isSuccess
     }
 
     fun onControl(event:Event.Control,session:Long) {
@@ -166,27 +196,28 @@ class ControlSession(private val context:Context,private val scope:CoroutineScop
                 ControlCommands.Send.SEND -> Unit
             }
             try {
-                val s=socket ?: throw IOException(strings(R.string.control_channel_disconnected))
+                val current = transport ?: throw IOException(strings(R.string.control_channel_disconnected))
                 DeviceRepository.update{it.copy(message="",messageCode=0,messageControl=null,messageText=text(""))}
                 DeviceRepository.saveDiagnostics()
                 val packet=if(id==ControlCommands.EQUALIZER)Aacp.equalizer(command.values)else Aacp.control(id,command.values)
-                val writtenSession=sessionIds[s] ?: 0L
-                val writtenAt=synchronized(s) {s.outputStream.write(packet);s.outputStream.flush();SystemClock.elapsedRealtime()}
-                traceControl(id,"write",command.token,writtenSession,writtenAt) {
+                write(current, packet)
+                traceControl(id,"write",command.token,current.sequence) {
                     "packet=${packet.joinToString(" "){(it.toInt() and 255).toString(16).padStart(2,'0')}}"
                 }
                 if(!commands.sent(command)){DeviceRepository.saveDiagnostics();continue}
                 scope.launch {
                     delay(ControlCommands.READBACK_AFTER_MS)
-                    if(socket===s&&commands.claimReadback(command)){
-                        scope.launch {
-                            try {
+                    if (transport === current && commands.claimReadback(command)) {
+                        try {
+                            if (current is Transport.Native) requestNativeReports(current)
+                            else if (current is Transport.Direct) {
                                 prepareReadback()
                                 DeviceRepository.log(strings(R.string.reconnecting_for_readback))
-                                runCatching{s.close()};reconnect.trySend(Unit)
+                                runCatching { current.socket.close() }
+                                requestReconnect()
                                 delay(1000)
-                            } finally {commands.releaseReadback()}
-                        }
+                            }
+                        } finally { commands.releaseReadback() }
                     }
                 }
                 scope.launch {
@@ -203,6 +234,35 @@ class ControlSession(private val context:Context,private val scope:CoroutineScop
             } catch(e:Exception) {
                 commands.complete(command)
                 DeviceRepository.message(R.string.setting_send_failed, e.message ?: e.javaClass.simpleName, control = id)
+            }
+        }
+    }
+
+    private fun write(current: Transport, packet: ByteArray) {
+        if (transport !== current) throw IOException(strings(R.string.control_channel_disconnected))
+        when (current) {
+            is Transport.Native -> {
+                if (!hub.writeAacp(current.link, packet)) throw IOException(strings(R.string.control_channel_disconnected))
+            }
+            is Transport.Direct -> synchronized(current.socket) {
+                if (hub.nativeAacp.value != null) throw IOException(strings(R.string.control_channel_disconnected))
+                val output = current.socket.outputStream
+                output.write(packet)
+                output.flush()
+            }
+        }
+    }
+
+    private fun requestNativeReports(current: Transport.Native) {
+        runCatching { write(current, Aacp.notifications()) }
+    }
+
+    private fun initializeNativeReports(current: Transport.Native) {
+        runCatching {
+            write(current, Aacp.features())
+            write(current, Aacp.notifications())
+            for (type in listOf(1, 4)) {
+                if (DeviceRepository.keys.get(current.link.address, type) == null) write(current, Aacp.keyRequest(type))
             }
         }
     }
@@ -231,10 +291,28 @@ class ControlSession(private val context:Context,private val scope:CoroutineScop
         var attempts=0
         var silentRetries=0
         while(scope.isActive) {
-            var current:BluetoothSocket?=null
+            var current: Transport? = null
             var watchdog:Job?=null
             val silent=AtomicBoolean(false)
             try {
+                val native = hub.nativeAacp.value
+                if (native != null) {
+                    val shared = Transport.Native(sessionSequence.incrementAndGet(), native)
+                    current = shared
+                    DeviceRepository.update { it.copy(status = text(R.string.waiting_native_aacp)) }
+                    val first = native.packets.receive()
+                    if (hub.nativeAacp.value !== native) throw IOException(strings(R.string.control_channel_closed))
+                    transport = shared
+                    markOpened(R.string.native_aacp_connected)
+                    // The first AACP report confirms AirCore has sent the handshake.
+                    initializeNativeReports(shared)
+                    onPacket(first, shared.sequence)
+                    for (packet in native.packets) {
+                        if (hub.nativeAacp.value !== native) break
+                        onPacket(packet, shared.sequence)
+                    }
+                    throw IOException(strings(R.string.control_channel_closed))
+                }
                 val adapter=context.getSystemService(BluetoothManager::class.java).adapter ?: throw IOException(strings(R.string.bluetooth_unavailable))
                 if(!adapter.isEnabled)throw IOException(strings(R.string.bluetooth_disabled))
                 val target=adapter.getRemoteDevice(DeviceRepository.state.value.address)
@@ -259,9 +337,7 @@ class ControlSession(private val context:Context,private val scope:CoroutineScop
                     withTimeoutOrNull(PHONE_RECHECK_MS){reconnect.receive()}
                     continue
                 }
-                // Never open a new control channel while the phone is locked or its screen is off.
-                // A stale profile state can otherwise make an existing background service page the
-                // headset away from the device that is actively playing on it.
+                // A direct socket can page the headset away from the device it is playing on.
                 if(!phoneInUse()){
                     DeviceRepository.update{it.copy(status=text(R.string.waiting_audio_connection))}
                     withTimeoutOrNull(PHONE_RECHECK_MS){reconnect.receive()}
@@ -270,6 +346,11 @@ class ControlSession(private val context:Context,private val scope:CoroutineScop
                 if(BluetoothRouteGuard.hasCompetingOutput(context, target.address)){
                     DeviceRepository.update{it.copy(status=text(R.string.waiting_audio_connection))}
                     withTimeoutOrNull(PHONE_RECHECK_MS){reconnect.receive()}
+                    continue
+                }
+                if (!hub.canOpenDirect(target.address)) {
+                    DeviceRepository.update { it.copy(status = text(R.string.waiting_native_aacp)) }
+                    withTimeoutOrNull(PHONE_RECHECK_MS) { reconnect.receive() }
                     continue
                 }
                 // Needs BLUETOOTH_SCAN, which the app no longer asks for.
@@ -281,29 +362,25 @@ class ControlSession(private val context:Context,private val scope:CoroutineScop
                         controlRefreshUntil=if(refresh)it.controlRefreshUntil else 0)
                 }
                 val opened=ClassicTransport.create(adapter,target)
-                val session=sessionSequence.incrementAndGet()
-                sessionIds[opened]=session
-                current=opened; socket=opened
+                val direct = Transport.Direct(sessionSequence.incrementAndGet(), opened)
+                current = direct
+                transport = direct
+                if (!hub.canOpenDirect(target.address)) continue
                 val timeout=scope.launch{delay(12000);if(!opened.isConnected)runCatching{opened.close()}}
                 try{opened.connect()}finally{timeout.cancel()}
-                val wasReadback=commands.opened()
-                DeviceRepository.log(strings(R.string.l2cap_connected))
-                DeviceRepository.update{it.copy(status=text(R.string.reading_earbud_state),connected=true)}
-                listener.onOpened(wasReadback)
-                val output=opened.outputStream
-                synchronized(opened){output.write(Aacp.handshake);output.flush()}
+                if (hub.nativeAacp.value != null) continue
+                markOpened(R.string.l2cap_connected)
+                write(direct, Aacp.handshake)
                 delay(200)
-                synchronized(opened){output.write(Aacp.features());output.flush()}
+                write(direct, Aacp.features())
                 delay(200)
-                synchronized(opened){output.write(Aacp.notifications());output.flush()}
+                write(direct, Aacp.notifications())
                 delay(200)
-                synchronized(opened){output.write(Aacp.keyRequest(1));output.write(Aacp.keyRequest(4));output.flush()}
+                write(direct, Aacp.keyRequest(1))
+                write(direct, Aacp.keyRequest(4))
                 // An accepted channel can stay silent after the handshake. A blocking read never
                 // returns then, so closing the socket is what lets the loop reconnect.
                 val received=AtomicBoolean(false)
-                // The ROM's host opens its own AACP channel once the audio profiles connect, and
-                // the headset reports settings only to the channel opened last. A channel that hears
-                // no settings is reopened while quick retries remain; past them it is kept as it is.
                 val settled=AtomicBoolean(false)
                 watchdog=scope.launch{
                     delay(SILENT_HANDSHAKE_MS)
@@ -319,15 +396,11 @@ class ControlSession(private val context:Context,private val scope:CoroutineScop
                     val count=opened.inputStream.read(buffer)
                     if(count<=0)throw IOException(strings(R.string.control_channel_closed))
                     received.set(true)
-                    if(count>=8 && buffer.copyOfRange(0,4).contentEquals(Aacp.header) && buffer[4]==0x4b.toByte() && buffer[5]==0.toByte()) {
-                        DeviceRepository.update{it.copy(conversation=it.conversation.copy(wirePackets=it.conversation.wirePackets+1))}
-                        DeviceRepository.log(strings(R.string.conversation_raw_packet, count, (buffer[6].toInt() and 255) or ((buffer[7].toInt() and 255) shl 8)))
-                    }
                     for(packet in framer.feed(buffer.copyOf(count))){
-                        if(packet.size>=6&&packet[4].toInt()==0x17){listener.onSpatialPacket(packet);continue}
-                        val event=Aacp.decode(packet)?:continue
-                        if((event is Event.Information||event is Event.Control)&&!settled.getAndSet(true)){watchdog?.cancel();silentRetries=0}
-                        listener.onEvent(event,session)
+                        if (onPacket(packet, direct.sequence) && !settled.getAndSet(true)) {
+                            watchdog.cancel()
+                            silentRetries = 0
+                        }
                     }
                 }
             } catch(e:Exception) {
@@ -344,7 +417,16 @@ class ControlSession(private val context:Context,private val scope:CoroutineScop
                     }
                 }
                 FrameworkBridge.publish(); DeviceRepository.saveDiagnostics()
-            } finally {watchdog?.cancel();runCatching{current?.close()};if(socket===current)socket=null;current?.let{sessionIds.remove(it)}}
+            } finally {
+                watchdog?.cancel()
+                if (transport === current) transport = null
+                if (current is Transport.Direct) runCatching { current.socket.close() }
+            }
+            if ((current is Transport.Native && hub.nativeAacp.value !== current.link) ||
+                (current !is Transport.Native && hub.nativeAacp.value != null)) {
+                attempts = 0
+                continue
+            }
             if(silent.get()&&silentRetries<SILENT_RETRIES){
                 // 2, 4 and 8 seconds; a lid open or an ACL connection retries at once.
                 withTimeoutOrNull(2000L shl silentRetries++){reconnect.receive()}
@@ -358,6 +440,39 @@ class ControlSession(private val context:Context,private val scope:CoroutineScop
             }
             if(requested!=null)attempts=0
         }
+    }
+
+    private fun markOpened(log: Int) {
+        val wasReadback = commands.opened()
+        DeviceRepository.log(strings(log))
+        DeviceRepository.update { it.copy(status = text(R.string.reading_earbud_state), connected = true) }
+        listener.onOpened(wasReadback)
+    }
+
+    /** True once the headset has reported its settings or identity. */
+    private fun onPacket(packet: ByteArray, session: Long): Boolean {
+        if (packet[4].toInt() == 0x17) {
+            listener.onSpatialPacket(packet)
+            return false
+        }
+        if (packet.size >= 8 && packet[4].toInt() == 0x4b && packet[5].toInt() == 0) {
+            DeviceRepository.update { it.copy(conversation = it.conversation.copy(wirePackets = it.conversation.wirePackets + 1)) }
+            val length = (packet[6].toInt() and 255) or ((packet[7].toInt() and 255) shl 8)
+            DeviceRepository.log(strings(R.string.conversation_raw_packet, packet.size, length))
+        }
+        val event = Aacp.decode(packet) ?: return false
+        listener.onEvent(event, session)
+        if (event is Event.Information && transport is Transport.Direct && nativeHandoffRequested.compareAndSet(false, true)) {
+            scope.launch {
+                if (hub.prepareNativeHandoff()) {
+                    delay(250)
+                    reconnectNow()
+                } else {
+                    nativeHandoffRequested.set(false)
+                }
+            }
+        }
+        return event is Event.Information || event is Event.Control
     }
 
     private companion object {

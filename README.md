@@ -39,17 +39,17 @@ HyperPods-X 是面向小米 HyperOS 的 AirPods 系统级集成模块（Android 
 
 ## 空间音频与动态头追
 
-HyperPods-X 读取 AirPods 运动传感器的六轴姿态数据，并桥接至 HyperOS 系统级 Spatializer 空间音频渲染器：
+在 HyperOS 4 的 arm64 蓝牙宿主中，HyperPods-X 为已绑定且支持 AAC-ELD 的 AirPods 协商 48 kHz 立体声。空间音频在编码前调用系统 Dolby Audio Effect HAL。
 
 | 模式 | 行为说明 | 校准要求 |
 | --- | --- | --- |
-| **关闭** | 停用空间音频渲染，释放姿态订阅与头部追踪传感器 | 无 |
-| **固定** | 启用 HyperOS 原生空间音频渲染（声场不随头部转动变化） | 无 |
-| **头部追踪** | 实时读取耳机姿态驱动系统头部追踪器，转头时声源锚定在空间真实方位 | 需先完成三轴校准 |
+| **关闭** | AAC-ELD 直接编码，释放姿态订阅 | 无 |
+| **固定** | 对双声道 PCM 执行固定 Dolby 双耳渲染 | 无 |
+| **头部追踪** | 将校准后的实时耳机姿态提交给 Dolby 渲染器 | 需先完成三轴校准 |
 
 首次使用头部追踪时，请在「头部追踪与校准」中按引导完成三轴校准（右转、抬头、侧倾）。日常使用若设备或身体方位改变，点击「正视手机并回中」即可重新归中。
 
-> 空间音频依赖 HyperOS 系统渲染引擎，实际音轨生效情况取决于播放器、音源格式与系统支持，详见 [空间音频说明](docs/SPATIAL-AUDIO-TEST.md)。
+当前 Dolby 渲染器接收蓝牙链路的双声道 PCM。兼容性与真机验证范围见 [空间音频说明](docs/SPATIAL-AUDIO-TEST.md)。
 
 ---
 
@@ -59,11 +59,12 @@ HyperPods-X 读取 AirPods 运动传感器的六轴姿态数据，并桥接至 H
 2. **启用模块作用域**：在支持 libxposed API 102 的 LSPosed 中激活 HyperPods-X，并勾选以下作用域：
    - **系统设置** (`com.android.settings`)
    - **系统界面** (`com.android.systemui`)
+   - **蓝牙** (`com.android.bluetooth`)，负责 AAC-ELD 和 Dolby 空间音频
    - **小米蓝牙** (`com.xiaomi.bluetooth`)
    - **设备互联** (`com.milink.service`)
    - **手机管家** (`com.miui.securitycenter`)
    - **音质音效** (`com.miui.misound`)
-   > 首次启用或升级模块后，请重启设备或在「更多设置」中点击「重启作用域」，确保各系统宿主加载最新代码。
+   > 首次启用蓝牙作用域或升级音频代码后，请关闭并重新打开系统蓝牙。其他作用域可在「更多设置」中点击「重启作用域」。
 3. **授予权限**：打开 HyperPods-X，授予「附近设备」与「通知」权限，并允许后台运行，以维持 AACP 控制通道、入耳检测与空间音频服务。
 4. **连接使用**：点击「连接耳机」即可开始使用；后续可从 App 首页或系统蓝牙列表直接进入设置。
 

@@ -46,13 +46,16 @@ public final class HubWire {
 
     // app -> hub
     public static final int HELLO = 1, PUSH_CONTROL = 2, PUSH_KEYS = 3, REQUEST_POPUP = 4,
-        GET_STATE = 5, GET_DIAGNOSTICS = 6, SET_ALIAS = 7;
+        GET_STATE = 5, GET_DIAGNOSTICS = 6, SET_ALIAS = 7, AACP_ROUTE = 8, WRITE_AACP = 9;
+    /** Only an explicit DIRECT reply permits an app-owned socket. */
+    public static final int AACP_WAIT = 0, AACP_DIRECT = 1;
+    public static final int MAX_AACP_PACKET = 4096;
     // REQUEST_POPUP replies with "shown" once the popup is submitted.
     // SET_ALIAS replies with the BluetoothStatusCodes value when available.
     public static final String BLUETOOTH_STATUS = "bluetoothStatus";
     public static final int MAX_ALIAS_LENGTH = 100;
     // hub -> app, oneway
-    public static final int ON_STATE = 101, ON_LID = 102;
+    public static final int ON_STATE = 101, ON_LID = 102, ON_AACP = 103;
 
     // Reply status, written before the reply Bundle.
     public static final int OK = 0, VERSION_MISMATCH = 1, DENIED = 2, FAILED = 3;

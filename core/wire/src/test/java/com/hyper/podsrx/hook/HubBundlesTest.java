@@ -59,6 +59,21 @@ public class HubBundlesTest {
         assertEquals(batteries, HubBundles.batteries(parcel(HubBundles.batteries(batteries))));
     }
 
+    @Test public void nativeAacpUpdatePreservesSocketIdentityAndBytes() {
+        String address = "AA:BB:CC:DD:EE:FF";
+        byte[] packet = {4, 0, 4, 0, 9, 0, 13, 4, 0, 0, 0};
+        var update = HubBundles.AacpPacket.from(parcel(new HubBundles.AacpPacket(7, address, true, packet).toBundle()));
+        assertEquals(7, update.session());
+        assertEquals(address, update.address());
+        assertTrue(update.connected());
+        assertArrayEquals(packet, update.packet());
+
+        var closed = HubBundles.AacpPacket.from(parcel(new HubBundles.AacpPacket(7, address, false, null).toBundle()));
+        assertEquals(update.session(), closed.session());
+        assertFalse(closed.connected());
+        assertNull(closed.packet());
+    }
+
     @Test public void controlSurvivesTheTrip() {
         Map<Integer, int[]> controls = new LinkedHashMap<>();
         controls.put(0x0d, new int[] {2});

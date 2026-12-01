@@ -126,6 +126,23 @@ public final class HubBundles {
         }
     }
 
+    /** ON_AACP and WRITE_AACP identify a Bluetooth-host socket by its generation and bound device. */
+    public record AacpPacket(long session, String address, boolean connected, byte[] packet) {
+        public Bundle toBundle() {
+            Bundle out = new Bundle();
+            out.putLong("session", session);
+            out.putString("address", address);
+            out.putBoolean("connected", connected);
+            out.putByteArray("packet", packet);
+            return out;
+        }
+
+        public static AacpPacket from(Bundle in) {
+            return new AacpPacket(in.getLong("session"), in.getString("address", ""),
+                in.getBoolean("connected"), in.getByteArray("packet"));
+        }
+    }
+
     /**
      * PUSH_CONTROL: what the AACP session knows, already in the shape the native panels show.
      * It replaces every {@code panel_*} preference and {@code native_connected}.

@@ -44,6 +44,11 @@
     <string name="hook_scan_live">"Live scan"</string>
     <string name="hook_scan_case">"Case status"</string>
     <string name="hook_motion_bridge_ready">"Motion bridge ready"</string>
+    <string name="hook_aac_eld_not_ready">"AAC-ELD is unavailable. Reconnect your AirPods and try again."</string>
+    <string name="hook_audio_stack_unavailable">"AAC-ELD could not load in this Bluetooth process. Restart Bluetooth and try again."</string>
+    <string name="hook_dolby_not_ready">"Dolby spatial audio is unavailable on this audio route."</string>
+    <string name="hook_audio_preference_failed">"Could not save the spatial audio mode. Try again."</string>
+    <string name="hook_audio_request_failed">"Could not update spatial audio. Try again."</string>
     <string name="hook_motion_bridge_updated">"Motion bridge updated. Reconnect"</string>
     <string name="hook_connect_and_select_output">"Connect these earbuds and select them as the audio output"</string>
     <string name="hook_fixed_spatial_enabled">"Fixed spatial audio is on"</string>

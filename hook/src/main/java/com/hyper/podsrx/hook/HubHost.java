@@ -39,7 +39,7 @@ import java.util.Map;
 /**
  * The one live state of the bound headset, kept in the persistent Bluetooth host so it outlives
  * the app. It scans, decodes and follows the lid itself and drives the popup, the island and the
- * widget; the app only adds the AACP session. The app reaches it through a versioned Binder; other
+ * widget and relays the ROM's AACP reports to the app. The app reaches it through a versioned Binder; other
  * hosts pull a snapshot through the ROM's headset data provider and hear a dataless broadcast when
  * it changes.
  */
@@ -75,6 +75,9 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     /** The hub's own view for the adapters in this process. */
     final HubReader reader = HubReader.local(() -> this.state);
     private BroadcastReceiver receiver;
+    private NativeAacpHost nativeAacp;
+    private Object airCoreManager;
+    private Method airCoreRetry;
 
     // Guarded by this.
     private final BatteryLedger ledger = new BatteryLedger();
@@ -117,17 +120,23 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                 String process = intent.getStringExtra("process");
                 int sender = getSentFromUid();
                 boolean soundSettings = sender >= 0 && sender == host.soundSettingsUid && HubWire.SOUND_SETTINGS.equals(process);
-                if (!host.mayRead(sender) && !soundSettings) return;
+                if (!host.mayRead(sender) && !soundSettings &&
+                    !(BluetoothAudioWire.HOST.equals(process) && BluetoothAudioWire.HOST.equals(getSentFromPackage()))) return;
                 Bundle results = intent.getBundleExtra("results");
                 if (process != null && !process.isEmpty() && results != null) host.capabilities.put(process, results);
             }
         };
         context.registerReceiver(host.capabilityReceiver, new IntentFilter(HubWire.CAPABILITIES), null, host.main, Context.RECEIVER_EXPORTED);
         hookProvider(module, context.getClassLoader());
-        try { hookAirCore(module, context.getClassLoader()); Compatibility.installed("ROM AACP channel guard"); }
+        try {
+            host.nativeAacp = NativeAacpHost.install(module, context, host.address);
+            try { host.hookAirCoreRetry(module, context.getClassLoader()); }
+            catch (Exception | LinkageError error) { DiagnosticLog.w(TAG, "AirCore retry hook unavailable", error); }
+            Compatibility.installed("Native AACP");
+        }
         catch (Exception | LinkageError error) {
-            Compatibility.failed("ROM AACP channel guard", error);
-            DiagnosticLog.w(TAG, "ROM AACP channel guard unavailable", error);
+            Compatibility.failed("Native AACP", error);
+            DiagnosticLog.w(TAG, "Native AACP bridge unavailable", error);
         }
         instance = host;
         host.widget.start();
@@ -184,6 +193,35 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
 
     synchronized PendingIntent controlTarget() { return controlTarget; }
 
+    boolean hasNativeAacp(String target) {
+        return nativeAacp != null && nativeAacp.hasSocket(target);
+    }
+
+    private void hookAirCoreRetry(HyperPodsModule module, ClassLoader loader) throws Exception {
+        Class<?> manager = Class.forName("a2.a", false, loader);
+        Method retry = manager.getDeclaredMethod("l");
+        retry.setAccessible(true);
+        airCoreRetry = retry;
+        module.hook(retry).intercept(chain -> {
+            synchronized (this) { airCoreManager = chain.getThisObject(); }
+            return chain.proceed();
+        });
+    }
+
+    private void retryAirCore() {
+        Object manager;
+        Method retry;
+        synchronized (this) {
+            manager = airCoreManager;
+            retry = airCoreRetry;
+        }
+        if (manager == null || retry == null) return;
+        try { retry.invoke(manager); }
+        catch (ReflectiveOperationException | RuntimeException error) {
+            DiagnosticLog.w(TAG, "AirCore native channel retry failed", error);
+        }
+    }
+
     /** Other hosts pull the snapshot here; it reads one volatile reference and never blocks. */
     private static void hookProvider(HyperPodsModule module, ClassLoader loader) throws Exception {
         Class<?> provider = Class.forName(LidRelayHost.PROVIDER, false, loader);
@@ -200,34 +238,10 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         });
     }
 
-    /**
-     * The ROM opens its own AACP channel 2 s after HFP connects for headsets its cloud list
-     * supports, Pro 3 among them. The headset reports its settings only to the channel opened last,
-     * so that channel starved the app's, at once or in the middle of a session. While the app is
-     * alive the bound headset is its alone; without the app the ROM keeps its own controls.
-     */
-    private static void hookAirCore(HyperPodsModule module, ClassLoader loader) throws Exception {
-        Class<?> storage = Class.forName("com.xiaomi.bluetooth.modules.airlibrary.db.AirLocalStorage", false, loader);
-        Method support = storage.getDeclaredMethod("isFeatureSupport", Context.class, BluetoothDevice.class, String.class);
-        module.hook(support).intercept(chain -> {
-            if (!ReloadLifecycle.isActive() || !"ConnectL2cap".equals(chain.getArg(2))) return chain.proceed();
-            try {
-                HubHost hub = instance;
-                BluetoothDevice device = (BluetoothDevice) chain.getArg(1);
-                if (hub != null && device != null && device.getAddress().equalsIgnoreCase(hub.address) && hub.state.appAlive) {
-                    DiagnosticLog.i(TAG, "Kept the ROM's AACP channel off the app's headset");
-                    return false;
-                }
-            } catch (Throwable error) {
-                DiagnosticLog.w(TAG, "ROM AACP channel guard skipped", error);
-            }
-            return chain.proceed();
-        });
-    }
-
     private boolean mayRead(int uid) {
         int app = uid % PER_USER_RANGE;
-        return app == Process.SYSTEM_UID || app == Process.BLUETOOTH_UID || (milinkUid >= 0 && uid == milinkUid);
+        return app == Process.SYSTEM_UID || app == Process.BLUETOOTH_UID
+            || (milinkUid >= 0 && uid == milinkUid) || (appUid >= 0 && uid == appUid);
     }
 
     private synchronized void close() {
@@ -240,6 +254,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         }
         receiver = null;
         capabilityReceiver = null;
+        if (nativeAacp != null) nativeAacp.close();
         unlinkCallback();
         scan.close();
         lid.close();
@@ -515,7 +530,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     }
 
     /** Oneway, so a stuck app never holds the host's main thread. */
-    private static void send(IBinder target, int code, Bundle payload) {
+    static void send(IBinder target, int code, Bundle payload) {
         Parcel data = Parcel.obtain();
         try {
             data.writeInterfaceToken(HubWire.CALLBACK_DESCRIPTOR);
@@ -531,6 +546,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     // App link
 
     private void unlinkCallback() {
+        if (nativeAacp != null) nativeAacp.subscribe(null);
         if (callback != null && death != null) {
             try { callback.unlinkToDeath(death, 0); } catch (RuntimeException ignored) {}
         }
@@ -559,6 +575,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     private void bind(String next) {
         if (next == null || next.isEmpty() || next.equalsIgnoreCase(address)) return;
         address = next;
+        if (nativeAacp != null) nativeAacp.bind(next);
         keys.forgetUnless(next);
         ledger.clear();
         alerts = notifier.restore(next);
@@ -602,6 +619,9 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                     control = next;
                     ledger.apply(next.batteries, true, true, SystemClock.elapsedRealtime());
                 }
+                boolean nativePrepared = nativeAacp != null && nativeAacp.rememberModel(next.model);
+                response.putBoolean("nativePrepared", nativePrepared);
+                if (nativePrepared) retryAirCore();
                 sight();
                 alert();
                 publish();
@@ -638,6 +658,11 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             }
             case HubWire.SET_ALIAS:
                 return setAlias(HubBundles.Alias.from(request), response);
+            case HubWire.AACP_ROUTE:
+                response.putInt("route", nativeAacp == null ? HubWire.AACP_WAIT : nativeAacp.route(request.getString("address", "")));
+                return HubWire.OK;
+            case HubWire.WRITE_AACP:
+                return nativeAacp != null && nativeAacp.write(HubBundles.AacpPacket.from(request)) ? HubWire.OK : HubWire.FAILED;
             default:
                 return HubWire.FAILED;
         }
@@ -682,6 +707,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             // A fresh app has not reported its session yet.
             loseControl();
             bind(hello.address);
+            if (nativeAacp != null) nativeAacp.subscribe(link);
         }
         sight();
         publish();

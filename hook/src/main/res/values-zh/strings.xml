@@ -44,6 +44,11 @@
     <string name="hook_scan_live">"实时扫描"</string>
     <string name="hook_scan_case">"盒子状态"</string>
     <string name="hook_motion_bridge_ready">"姿态桥接已就绪"</string>
+    <string name="hook_aac_eld_not_ready">"AAC-ELD 未就绪，请重新连接 AirPods 后重试。"</string>
+    <string name="hook_audio_stack_unavailable">"蓝牙进程未加载 AAC-ELD，请重启蓝牙后重试。"</string>
+    <string name="hook_dolby_not_ready">"当前音频路由无法使用 Dolby 空间音频。"</string>
+    <string name="hook_audio_preference_failed">"空间音频模式保存失败，请重试。"</string>
+    <string name="hook_audio_request_failed">"空间音频切换失败，请重试。"</string>
     <string name="hook_motion_bridge_updated">"姿态桥接已更新，请重新连接"</string>
     <string name="hook_connect_and_select_output">"请连接此副耳机并切换音频输出"</string>
     <string name="hook_fixed_spatial_enabled">"固定空间音频已开启"</string>

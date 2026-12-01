@@ -65,6 +65,7 @@ data class PodsState(
     ,val hubStatus: UiText = text(R.string.hub_disconnected)
     /** Process to component to "" when its hook installed, or the failure's class name. */
     ,val hostCapabilities:Map<String,Map<String,String>> = emptyMap()
+    ,val externalBridgeEnabled: Boolean = false
 ) {
     val displayName:String get()=localName.ifBlank{name}
     val headset:HeadsetModels.Model get()=HeadsetModels.of(model,product)
@@ -73,6 +74,7 @@ data class PodsState(
         HubBundles.SCAN_LIVE->strings(R.string.scan_live);HubBundles.SCAN_IDLE->strings(R.string.scan_power_saving);else->strings(R.string.scan_stopped)}}?:hubStatus.resolve(strings)
 }
 object DeviceRepository {
+    private const val EXTERNAL_BRIDGE_ENABLED = "externalBridgeEnabled"
     private val strings get() = app.stringResolver()
     lateinit var app: Application
         private set
@@ -102,7 +104,8 @@ object DeviceRepository {
         keys = SecureKeys(app)
         val p = app.getSharedPreferences("app", Context.MODE_PRIVATE)
         update { it.copy(address = p.getString("address", "")!!, name = p.getString("name", "AirPods")!!,
-            popupEnabled = p.getBoolean("popup",true), earAutomation = p.getBoolean("earAutomation",false),connectionPopup=p.getBoolean("connectionPopup",true),autoConnect=p.getBoolean("autoConnect",true),nativePopup=p.getBoolean("nativePopup",true),batteryAlerts=p.getBoolean("batteryAlerts",true),product=p.getInt("product",-1)) }
+            popupEnabled = p.getBoolean("popup",true), earAutomation = p.getBoolean("earAutomation",false),connectionPopup=p.getBoolean("connectionPopup",true),autoConnect=p.getBoolean("autoConnect",true),nativePopup=p.getBoolean("nativePopup",true),batteryAlerts=p.getBoolean("batteryAlerts",true),product=p.getInt("product",-1),
+            externalBridgeEnabled = p.getBoolean(EXTERNAL_BRIDGE_ENABLED, false)) }
         // The case advertises its status even with the lid closed, so readings are never restored from disk.
         app.deleteSharedPreferences("battery_history")
     }
@@ -159,7 +162,8 @@ object DeviceRepository {
     fun bind(device: BluetoothDevice) {
         if (state.value.running) stop()
         app.getSharedPreferences("app",Context.MODE_PRIVATE).edit().putString("address",device.address).putString("name",device.name ?: "AirPods").remove("product").apply()
-        update { PodsState(name=device.name ?: "AirPods", address=device.address,framework=it.framework,frameworkApi=it.frameworkApi,popupEnabled=it.popupEnabled,earAutomation=it.earAutomation,connectionPopup=it.connectionPopup,autoConnect=it.autoConnect,nativePopup=it.nativePopup,batteryAlerts=it.batteryAlerts) }
+        update { PodsState(name=device.name ?: "AirPods", address=device.address,framework=it.framework,frameworkApi=it.frameworkApi,popupEnabled=it.popupEnabled,earAutomation=it.earAutomation,connectionPopup=it.connectionPopup,autoConnect=it.autoConnect,nativePopup=it.nativePopup,batteryAlerts=it.batteryAlerts,
+            externalBridgeEnabled = it.externalBridgeEnabled) }
         refreshLocalName()
         FrameworkBridge.publish()
         start()
@@ -189,6 +193,17 @@ object DeviceRepository {
     }
     fun setBatteryAlerts(enabled:Boolean) {
         app.getSharedPreferences("app",0).edit().putBoolean("batteryAlerts",enabled).apply();update{it.copy(batteryAlerts=enabled)};FrameworkBridge.publish()
+    }
+    // The provider may receive its first call before Application.onCreate has loaded PodsState.
+    internal fun externalBridgeEnabled(context: Context): Boolean =
+        context.getSharedPreferences("app", Context.MODE_PRIVATE).getBoolean(EXTERNAL_BRIDGE_ENABLED, false)
+
+    internal fun savedAddress(context: Context): String =
+        context.getSharedPreferences("app", Context.MODE_PRIVATE).getString("address", "").orEmpty()
+
+    fun setExternalBridgeEnabled(enabled: Boolean) {
+        app.getSharedPreferences("app", Context.MODE_PRIVATE).edit().putBoolean(EXTERNAL_BRIDGE_ENABLED, enabled).apply()
+        update { it.copy(externalBridgeEnabled = enabled) }
     }
     /** The verified advertisement names the product before the first AACP session of this run. */
     fun product(id:Int) {

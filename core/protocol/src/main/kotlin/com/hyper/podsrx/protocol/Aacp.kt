@@ -47,8 +47,12 @@ object Aacp {
         require(values.size == 4 && values[0] in 1..2 && values.drop(1).all { it in 0..100 })
         return header + byteArrayOf(0x63, 0, 5, 0, 1) + values.map { it.toByte() }.toByteArray()
     }
+    fun hasDataHeader(packet: ByteArray): Boolean =
+        packet.size >= 6 && packet[0] == 4.toByte() && packet[1] == 0.toByte() &&
+            packet[2] == 4.toByte() && packet[3] == 0.toByte()
+
     fun decode(packet: ByteArray): Event? {
-        if (packet.size < 6 || !packet.copyOfRange(0, 4).contentEquals(header)) return null
+        if (!hasDataHeader(packet)) return null
         val opcode = packet.u(4)
         return when (opcode) {
             4 -> {
@@ -120,10 +124,42 @@ object Aacp {
         return if (payloadLength in 1..64) 8 + payloadLength else -1
     }
 }
+
+/** Latest state from a live stream, for a client that attaches after the initial reports. */
+class AacpReports {
+    // The native reader only sees incoming traffic. In particular, zero bytes at the
+    // end of a connection response must not join the next header as an outgoing handshake.
+    private val framer = AacpFramer(acceptHandshake = false)
+    private val latest = linkedMapOf<Int, ByteArray>()
+
+    fun feed(data: ByteArray): List<ByteArray> = framer.feed(data).also { frames ->
+        for (frame in frames) {
+            val event = Aacp.decode(frame) ?: continue
+            val key = when (frame.u(4)) {
+                // Identity keys are persistent session state. Keep them in the snapshot so a
+                // client attaching after AirCore's initial key exchange can still decrypt case
+                // status advertisements.
+                0x04, 0x06, 0x1d, 0x4e, 0x63 -> frame.u(4)
+                0x31 -> {
+                    val types = (event as? Event.Keys)?.values?.keys?.fold(0) { mask, type ->
+                        mask or (1 shl type)
+                    } ?: 0
+                    if (types == 0) continue
+                    0x3100 or types
+                }
+                0x09 -> 0x100 + frame.u(6)
+                else -> continue
+            }
+            latest[key] = frame
+        }
+    }
+
+    fun snapshot(): List<ByteArray> = latest.values.toList()
+}
 internal fun ByteArray.u(index: Int) = this[index].toInt() and 255
 
 /** Frame known fixed/length-bearing messages; unknown messages retain their L2CAP SDU boundary. */
-class AacpFramer {
+class AacpFramer(private val acceptHandshake: Boolean = true) {
     private var pending = byteArrayOf()
     fun feed(data: ByteArray): List<ByteArray> {
         if (pending.size + data.size > 65536) { pending = byteArrayOf(); return emptyList() }
@@ -131,7 +167,7 @@ class AacpFramer {
         val result = mutableListOf<ByteArray>()
         while (pending.isNotEmpty()) {
             if (pending.size < 4) break
-            if (pending.take(4) == listOf<Byte>(0, 0, 4, 0)) {
+            if (acceptHandshake && pending.take(4) == listOf<Byte>(0, 0, 4, 0)) {
                 if (pending.size < 16) break
                 pending = pending.drop(16).toByteArray(); continue
             }

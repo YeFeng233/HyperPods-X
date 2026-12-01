@@ -1,0 +1,6 @@
+{
+  global:
+    native_init;
+    Java_com_hyper_podsrx_hook_BluetoothAudioNative_*;
+  local: *;
+};
