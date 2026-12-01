@@ -41,6 +41,8 @@ HyperPods-X is a system-level AirPods integration module (Android app + LSPosed 
 
 On arm64 HyperOS 4, HyperPods-X negotiates 48 kHz stereo AAC-ELD for the bound AirPods when they advertise support. The Bluetooth process runs the device's Dolby audio effect before encoding.
 
+On-device testing confirmed that dynamic head tracking works in HyperPods-X v0.6.0.
+
 | Mode | Behavior | Calibration |
 | --- | --- | --- |
 | **Off** | Encodes PCM directly and ends the earbud motion subscription | None |

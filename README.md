@@ -41,6 +41,8 @@ HyperPods-X 是面向小米 HyperOS 的 AirPods 系统级集成模块（Android 
 
 在 HyperOS 4 的 arm64 蓝牙宿主中，HyperPods-X 为已绑定且支持 AAC-ELD 的 AirPods 协商 48 kHz 立体声。空间音频在编码前调用系统 Dolby Audio Effect HAL。
 
+HyperPods-X v0.6.0 的动态头部追踪已通过真机验证。
+
 | 模式 | 行为说明 | 校准要求 |
 | --- | --- | --- |
 | **关闭** | AAC-ELD 直接编码，释放姿态订阅 | 无 |
