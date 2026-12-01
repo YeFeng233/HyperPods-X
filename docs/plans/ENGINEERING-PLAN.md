@@ -86,7 +86,7 @@ HyperPods-X 特有的难点：Glasmio 用源码 composite build，需要 NDK 27.
 | 编号 | 事项 | 内容 | 依赖 | 本地构建 | 验收 |
 | --- | --- | --- | --- | --- | --- |
 | C1 | 版本目录 | 新建 `gradle/libs.versions.toml`，把 AGP、Kotlin、Compose BOM、Miuix、Glasmio、libxposed、coroutines、JUnit、Robolectric 等版本都移进去，构建脚本改用 `libs.*` | — | **是** | `assembleDebug` 通过，依赖树不变（`dependencies` 输出前后对比） |
-| C2 | `build-logic` | 新建 `build-logic` 包含构建：把 `GenerateIslandEarbuds`、`GenerateHyperPodsFontAssets` 两个 Task 移进去；加一个 `hyperpods.android.library` 约定插件，统一 compileSdk 37、minSdk 37、Java 21，供 `hook` 和 `core:wire` 使用 | C1 | **是** | 生成的岛图标、字体资源和改动前逐字节一致 |
+| C2 | `build-logic` | 新建 `build-logic` 包含构建，迁入 `GenerateIslandEarbuds` 和 `GenerateHyperPodsFontAssets`。为 `hook` 和 `core:wire` 新增 `hyperpods.android.library` 约定插件，统一使用 compileSdk 37、minSdk 36 和 Java 21 | C1 | **是** | 生成的岛图标、字体资源和改动前逐字节一致 |
 
 ### D. 代码结构（和 E 线一起推进）
 

@@ -4,7 +4,7 @@ android {
     compileSdk = 37
     ndkVersion = "27.1.12297006"
     defaultConfig {
-        minSdk = 37
+        minSdk = 36
         externalNativeBuild {
             cmake {
                 abiFilters += "arm64-v8a"

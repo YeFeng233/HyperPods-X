@@ -8,7 +8,7 @@ HyperPods-X is a system-level AirPods integration module (Android app + LSPosed 
 
 ## Target Baseline
 
-- **OS & Device**: Xiaomi 17 Pro Max / HyperOS 4 (Android 17, API 37) and compatible devices
+- APKs built from the current source require **Android 16 (API 36)** or later.
 - **Supported Models**: AirPods 5, AirPods Pro 3
 - **Hook Architecture**: libxposed API 102, backed by a persistent Xiaomi Bluetooth Host Hub
 - **Current Version**: 0.5.1-dev (`com.hyper.podsrx`)

@@ -8,7 +8,7 @@ HyperPods-X 是面向小米 HyperOS 的 AirPods 系统级集成模块（Android 
 
 ## 运行基线
 
-- **系统环境**：Xiaomi 17 Pro Max / HyperOS 4（Android 17, API 37）及后续兼容机型
+- 当前源码构建的 APK 最低要求 **Android 16（API 36）**。
 - **支持型号**：AirPods 5、AirPods Pro 3
 - **注入架构**：libxposed API 102，基于小米蓝牙宿主状态中心（Hub）持久化架构
 - **当前版本**：0.5.1 预览版（包名 `com.hyper.podsrx`）
