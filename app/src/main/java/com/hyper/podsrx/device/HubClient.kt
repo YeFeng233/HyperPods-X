@@ -19,6 +19,7 @@ import com.hyper.podsrx.R
 import com.hyper.podsrx.hook.HubBundles
 import com.hyper.podsrx.hook.HubWire
 import com.hyper.podsrx.hook.NativeControlWire
+import com.hyper.podsrx.hook.SpatialWire
 import com.hyper.podsrx.i18n.UiText
 import com.hyper.podsrx.i18n.stringResolver
 import com.hyper.podsrx.i18n.text
@@ -47,7 +48,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * The app's side of the Bluetooth host's state hub. Receives native AACP reports and pushes
  * control state and proximity keys back to the hub.
  */
-class HubClient(context:Context,private val onLid:(event:Int,popup:Int)->Unit) {
+class HubClient(context:Context,private val onLid:(event:Int,popup:Int)->Unit) : ControlSession.Host {
     private val strings = context.stringResolver()
     private val context=context.applicationContext
     private val main=Handler(Looper.getMainLooper())
@@ -61,7 +62,7 @@ class HubClient(context:Context,private val onLid:(event:Int,popup:Int)->Unit) {
     private val callbackLock = Any()
     private var activeCallback: IBinder? = null
     private val aacp = MutableStateFlow<NativeAacp?>(null)
-    val nativeAacp = aacp.asStateFlow()
+    override val nativeAacp = aacp.asStateFlow()
     @Volatile private var closed=false
     private var retry:Job?=null
     private var backoffMs=MIN_BACKOFF_MS
@@ -118,7 +119,7 @@ class HubClient(context:Context,private val onLid:(event:Int,popup:Int)->Unit) {
         current?.packets?.cancel()
     }
 
-    fun canOpenDirect(address: String): Boolean {
+    override fun canOpenDirect(address: String): Boolean {
         val binder = hub ?: return false
         if (aacp.value != null) return false
         val (status, result) = runCatching {
@@ -127,10 +128,17 @@ class HubClient(context:Context,private val onLid:(event:Int,popup:Int)->Unit) {
         return status == HubWire.OK && result.getInt("route") == HubWire.AACP_DIRECT && hub === binder && aacp.value == null
     }
 
-    fun writeAacp(link: NativeAacp, packet: ByteArray): Boolean {
+    override fun writeAacp(link: NativeAacp, packet: ByteArray): Boolean {
         if (aacp.value !== link) return false
         val request = HubBundles.AacpPacket(link.session, link.address, true, packet)
         return runCatching { transact(link.host, HubWire.WRITE_AACP, request.toBundle()).first == HubWire.OK }
+            .getOrDefault(false)
+    }
+
+    override fun restartNativeAacp(link: NativeAacp): Boolean {
+        if (aacp.value !== link) return false
+        val request = HubBundles.AacpPacket(link.session, link.address, true, null)
+        return runCatching { transact(link.host, HubWire.RESTART_AACP, request.toBundle()).first == HubWire.OK }
             .getOrDefault(false)
     }
 
@@ -156,7 +164,7 @@ class HubClient(context:Context,private val onLid:(event:Int,popup:Int)->Unit) {
     fun pushKeys() { scope.launch{sendKeys()} }
 
     /** Persists the ROM model code before a direct fallback session is handed back to AirCore. */
-    suspend fun prepareNativeHandoff(): Boolean = withContext(dispatcher) {
+    override suspend fun prepareNativeHandoff(): Boolean = withContext(dispatcher) {
         val binder = hub ?: return@withContext false
         val state = DeviceRepository.state.value
         val result = runCatching {
@@ -359,15 +367,21 @@ class HubClient(context:Context,private val onLid:(event:Int,popup:Int)->Unit) {
         private fun controlKey(s:PodsState,batteries:List<Battery>):List<Any?> = listOf(
             s.address,s.connected,s.model,s.name,s.firmware,batteries,
             HubBundles.Control.PANEL_CONTROLS.map{s.controls[it]},0x0d in s.pending,s.controlRefreshUntil,
-            s.spatial.route,s.spatial.mode,s.spatial.bridge,s.spatial.capable,s.spatial.modeChanging,s.wearing?.inEarCount)
+            s.spatial.route,s.spatial.mode,s.spatial.available,s.spatial.nativeModePending,s.spatial.calibrated,
+            s.wearing?.inEarCount)
 
         /** The same panel shape FrameworkBridge writes to the panel_* preferences. */
         fun control(s:PodsState,batteries:List<Battery>):HubBundles.Control = HubBundles.Control(
             s.connected,s.model,s.name,s.firmware,batteries,
             HubBundles.Control.PANEL_CONTROLS.asList().mapNotNull{id->s.controls[id]?.let{values->id to values.toIntArray()}}.toMap(),
             0x0d in s.pending,s.controlRefreshUntil,s.spatial.route,
-            s.spatial.mode in listOf(SpatialMode.FIXED,SpatialMode.HEAD_TRACKING),
-            s.spatial.bridge&&s.spatial.capable&&s.spatial.route,s.spatial.modeChanging,
+            when (s.spatial.mode) {
+                SpatialMode.OFF -> SpatialWire.MODE_OFF
+                SpatialMode.FIXED -> SpatialWire.MODE_FIXED
+                SpatialMode.HEAD_TRACKING -> SpatialWire.MODE_HEAD_TRACKING
+                null -> SpatialWire.MODE_UNKNOWN
+            },
+            s.spatial.bridge&&s.spatial.available&&s.spatial.route,s.spatial.nativeModePending,s.spatial.calibrated,
             s.wearing?.inEarCount?:-1)
     }
 }

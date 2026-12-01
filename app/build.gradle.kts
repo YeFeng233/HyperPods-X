@@ -78,8 +78,8 @@ android {
         applicationId = "com.hyper.podsrx"
         minSdk = 36
         targetSdk = 37
-        versionCode = 61
-        versionName = "0.6.0-dev"
+        versionCode = 62
+        versionName = "1.0.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
@@ -97,7 +97,9 @@ android {
             initWith(getByName("release"))
             signingConfig=signingConfigs.getByName("debug")
             matchingFallbacks+=listOf("release")
-            versionNameSuffix="-device-test"
+            if (defaultConfig.versionName?.endsWith("-dev") == true) {
+                versionNameSuffix = "-device-test"
+            }
         }
     }
     packaging { resources.merges += setOf("META-INF/LICENSE*", "META-INF/NOTICE*") }

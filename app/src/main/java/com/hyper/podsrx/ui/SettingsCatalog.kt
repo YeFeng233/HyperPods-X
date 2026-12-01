@@ -136,8 +136,11 @@ internal object SettingsCatalog {
     fun availableControls(state: PodsState, ids: List<Int>): List<ControlSpec> =
         ids.mapNotNull { id -> Controls.all.firstOrNull { it.id == id && state.controls[id]?.firstOrNull() != null } }
 
+    fun controlEnabled(state: PodsState, id: Int): Boolean =
+        state.connected && state.controlRefreshUntil == 0L && id !in state.pending
+
     fun controlEnabled(state: PodsState, spec: ControlSpec): Boolean =
-        state.connected && spec.id !in state.pending && spec.writable
+        spec.writable && controlEnabled(state, spec.id)
 
     fun toggleTitle(spec: ControlSpec, strings: Strings): String = when (spec.id) {
         0x0a -> "耳机侧入耳检测"
@@ -173,7 +176,7 @@ internal object SettingsCatalog {
         R.string.setting_send_failed -> strings(R.string.earbud_setting_update_failed)
         R.string.connect_earbuds_first, R.string.control_not_connected -> strings(R.string.earbuds_disconnected_retry)
         R.string.select_adaptive_before_adjusting -> strings(R.string.switch_adaptive_first)
-        R.string.wait_adaptive_readback -> strings(R.string.reading_settings_retry)
+        R.string.reading_settings_wait, R.string.wait_adaptive_readback -> strings(R.string.reading_settings_retry)
         R.string.wait_strength_confirmation -> strings(R.string.updating_adaptive_wait)
         R.string.wait_noise_command -> strings(R.string.sending_adaptive_wait)
         R.string.setting_not_writable -> strings(R.string.setting_change_unavailable)

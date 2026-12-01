@@ -51,8 +51,8 @@ class ControlCommands(private val allowed: (Int, List<Int>) -> Boolean, private 
     private val desired = HashMap<Int, Command>()
     private var sequence = 0L
 
-    @Volatile private var readingBack = false
-    @Volatile private var readbackStartedInSession = 0L
+    private var readingBack = false
+    private var readbackStartedInSession = 0L
     private var readbackScheduled = false
 
     fun enqueue(id: Int, values: List<Int>, view: View): Admission {
@@ -133,6 +133,7 @@ class ControlCommands(private val allowed: (Int, List<Int>) -> Boolean, private 
         desired.remove(ADAPTIVE)
         if (!preserve) desired.clear()
         update(preserve)
+        preserve
     }
 
     // Readback: after a write the channel is reopened so the headset reports every setting again.
@@ -145,20 +146,26 @@ class ControlCommands(private val allowed: (Int, List<Int>) -> Boolean, private 
 
     fun releaseReadback() = synchronized(lock) { readbackScheduled = false }
 
-    fun prepareReadback(session: Long) {
+    fun prepareReadback(session: Long) = synchronized(lock) {
         readingBack = true
         readbackStartedInSession = session
     }
 
+    fun cancelReadback(session: Long) = synchronized(lock) {
+        if (session == readbackStartedInSession) readingBack = false
+    }
+
     /** A new session opened; returns whether a readback asked for it. */
-    fun opened(): Boolean {
+    fun opened(): Boolean = synchronized(lock) {
         val was = readingBack
         readingBack = false
-        return was
+        was
     }
 
     /** A mode report in a session after the readback began completes the readback. */
-    fun endsReadback(id: Int, session: Long): Boolean = id == MODE && session > readbackStartedInSession
+    fun endsReadback(id: Int, session: Long): Boolean = synchronized(lock) {
+        id == MODE && session > readbackStartedInSession
+    }
 
     companion object {
         const val MODE = 0x0d

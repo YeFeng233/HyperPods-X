@@ -228,7 +228,7 @@ private fun LazyListScope.spatialSettings(state: PodsState, strings: Strings) {
 private fun LazyListScope.equalizerSettings(state: PodsState) {
     val confirmed = state.equalizer?.takeIf { it.size >= 4 } ?: return
     val busy = PodsService.EQ_COMMAND in state.pending
-    val enabled = state.connected && !busy
+    val enabled = SettingsCatalog.controlEnabled(state, PodsService.EQ_COMMAND)
     val items = if (confirmed[0] == 2) listOf("enabled", "bass", "mid", "treble") else listOf("enabled")
     miuixGroupedItems("equalizer", items, title = "均衡器") { key ->
         if (key == "enabled") ToggleRow("自定均衡器", "", confirmed[0] == 2, enabled) {
@@ -253,7 +253,7 @@ private fun LazyListScope.callChoices(state: PodsState, action: String) {
     val onePress = if (action == "end") value == 2 else value == 3
     miuixGroupedItems("callChoices", listOf(0, 1)) { index ->
         ChoiceRow(if (index == 0) "按一下" else "按两下", if (index == 0) onePress else !onePress,
-            state.connected && 0x24 !in state.pending) {
+            SettingsCatalog.controlEnabled(state, 0x24)) {
             PodsService.setCallControl(if (action == "end") index == 0 else index == 1)
         }
     }

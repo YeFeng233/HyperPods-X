@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -36,22 +37,31 @@ import org.lsposed.hiddenapibypass.HiddenApiBypass
 class ControlSession(
     private val context: Context,
     private val scope: CoroutineScope,
-    private val hub: HubClient,
+    private val hub: Host,
     private val listener: Listener
 ) {
     private val strings = context.stringResolver()
+    interface Host {
+        val nativeAacp: StateFlow<HubClient.NativeAacp?>
+        fun canOpenDirect(address: String): Boolean
+        fun writeAacp(link: HubClient.NativeAacp, packet: ByteArray): Boolean
+        fun restartNativeAacp(link: HubClient.NativeAacp): Boolean
+        suspend fun prepareNativeHandoff(): Boolean
+    }
+
     interface Listener {
         fun onOpened(wasReadback:Boolean)
         fun onEvent(event:Event,session:Long)
         fun onSpatialPacket(packet:ByteArray)
-        /** The channel dropped; [ControlCommands] and the repository are settled after this returns. */
-        fun onLost()
+        fun onLost(forReadback: Boolean)
         fun onAccepted(command:Command)
     }
 
     private sealed interface Transport {
         val sequence: Long
-        class Native(override val sequence: Long, val link: HubClient.NativeAacp) : Transport
+        class Native(override val sequence: Long, val link: HubClient.NativeAacp) : Transport {
+            val reopening = AtomicBoolean(false)
+        }
         class Direct(override val sequence: Long, val socket: BluetoothSocket) : Transport
     }
 
@@ -161,13 +171,14 @@ class ControlSession(
 
     fun reconnectNow() {
         val current = transport
-        if (current is Transport.Native) scope.launch { requestNativeReports(current) }
+        if (current is Transport.Native) scope.launch { restartNativeSettings(current) }
         else { closeSocket(); requestReconnect() }
     }
 
-    /** Requests a new report on the shared socket or reopens the direct transport. */
+    /** Reopen the active control channel and retain outstanding settings until the new reports arrive. */
     fun restartForReadback() {
-        if (transport is Transport.Direct) prepareReadback()
+        val current = transport
+        if (current is Transport.Direct) prepareReadback(current)
         reconnectNow()
     }
 
@@ -185,7 +196,11 @@ class ControlSession(
         }
     }
 
-    fun onEqualizer(values:List<Int>) = commands.onEqualizer(values)
+    fun onEqualizer(event: Event.Equalizer) {
+        val values = listOf(event.state, event.low, event.mid, event.high)
+        DeviceRepository.update { it.copy(equalizer = values) }
+        commands.onEqualizer(values)
+    }
 
     private suspend fun sendLoop() {
         for(command in outbox) {
@@ -206,17 +221,18 @@ class ControlSession(
                 }
                 if(!commands.sent(command)){DeviceRepository.saveDiagnostics();continue}
                 scope.launch {
-                    delay(ControlCommands.READBACK_AFTER_MS)
-                    if (transport === current && commands.claimReadback(command)) {
+                    if (current is Transport.Native) {
+                        delay(if (id == ControlCommands.MODE) ControlCommands.READBACK_AFTER_MS else NATIVE_SETTING_READBACK_MS)
+                        if (commands.isCurrent(command)) restartNativeSettings(current)
+                    } else if (current is Transport.Direct) {
+                        delay(ControlCommands.READBACK_AFTER_MS)
+                        if (transport !== current || !commands.claimReadback(command)) return@launch
                         try {
-                            if (current is Transport.Native) requestNativeReports(current)
-                            else if (current is Transport.Direct) {
-                                prepareReadback()
-                                DeviceRepository.log(strings(R.string.reconnecting_for_readback))
-                                runCatching { current.socket.close() }
-                                requestReconnect()
-                                delay(1000)
-                            }
+                            prepareReadback(current)
+                            DeviceRepository.log(strings(R.string.reconnecting_for_readback))
+                            runCatching { current.socket.close() }
+                            requestReconnect()
+                            delay(1000)
                         } finally { commands.releaseReadback() }
                     }
                 }
@@ -253,8 +269,21 @@ class ControlSession(
         }
     }
 
-    private fun requestNativeReports(current: Transport.Native) {
-        runCatching { write(current, Aacp.notifications()) }
+    private suspend fun requestSettings(current: Transport.Direct) {
+        for ((index, packet) in Aacp.settingsRequest().withIndex()) {
+            if (index > 0) delay(HANDSHAKE_INTERVAL_MS)
+            write(current, packet)
+        }
+    }
+
+    private fun restartNativeSettings(current: Transport.Native) {
+        if (transport !== current || hub.nativeAacp.value !== current.link || !current.reopening.compareAndSet(false, true)) return
+        val deadline = prepareReadback(current)
+        if (!hub.restartNativeAacp(current.link)) {
+            commands.cancelReadback(current.sequence)
+            DeviceRepository.update { if (it.controlRefreshUntil == deadline) it.copy(controlRefreshUntil = 0) else it }
+            current.reopening.set(false)
+        }
     }
 
     private fun initializeNativeReports(current: Transport.Native) {
@@ -274,17 +303,21 @@ class ControlSession(
         DeviceRepository.log(strings(R.string.setting_diagnostic, id.toString(16), stage, elapsedMs, session, token ?: "none", details()))
     }
 
-    private fun prepareReadback() {
-        commands.prepareReadback(sessionSequence.get())
+    private fun prepareReadback(current: Transport): Long {
+        commands.prepareReadback(current.sequence)
         val until=SystemClock.elapsedRealtime()+ControlCommands.READBACK_WINDOW_MS
         DeviceRepository.update { it.copy(controlRefreshUntil=until) }
         scope.launch {
             delay(ControlCommands.READBACK_WINDOW_MS)
+            if (DeviceRepository.state.value.controlRefreshUntil != until) return@launch
+            commands.cancelReadback(current.sequence)
             DeviceRepository.update {
-                if(it.controlRefreshUntil!=until)it else it.copy(controlRefreshUntil=0,
-                    controls=emptyMap(),equalizer=null)
+                if (it.controlRefreshUntil != until) it else it.copy(controlRefreshUntil = 0,
+                    controls = if (it.connected) it.controls else emptyMap(), equalizer = if (it.connected) it.equalizer else null)
             }
+            if (current is Transport.Native) current.reopening.set(false)
         }
+        return until
     }
 
     private suspend fun connectLoop() {
@@ -303,9 +336,14 @@ class ControlSession(
                     val first = native.packets.receive()
                     if (hub.nativeAacp.value !== native) throw IOException(strings(R.string.control_channel_closed))
                     transport = shared
-                    markOpened(R.string.native_aacp_connected)
+                    val wasReadback = markOpened(R.string.native_aacp_connected)
                     // The first AACP report confirms AirCore has sent the handshake.
                     initializeNativeReports(shared)
+                    if (!wasReadback) watchdog = scope.launch {
+                        delay(ControlCommands.READBACK_AFTER_MS)
+                        val reported = DeviceRepository.state.value.controls
+                        if (Controls.all.none { it.id != ControlCommands.MODE && it.id in reported }) restartNativeSettings(shared)
+                    }
                     onPacket(first, shared.sequence)
                     for (packet in native.packets) {
                         if (hub.nativeAacp.value !== native) break
@@ -370,12 +408,8 @@ class ControlSession(
                 try{opened.connect()}finally{timeout.cancel()}
                 if (hub.nativeAacp.value != null) continue
                 markOpened(R.string.l2cap_connected)
-                write(direct, Aacp.handshake)
-                delay(200)
-                write(direct, Aacp.features())
-                delay(200)
-                write(direct, Aacp.notifications())
-                delay(200)
+                requestSettings(direct)
+                delay(HANDSHAKE_INTERVAL_MS)
                 write(direct, Aacp.keyRequest(1))
                 write(direct, Aacp.keyRequest(4))
                 // An accepted channel can stay silent after the handshake. A blocking read never
@@ -405,9 +439,7 @@ class ControlSession(
                 }
             } catch(e:Exception) {
                 if(!scope.isActive)break
-                listener.onLost()
-                DeviceRepository.log(strings(R.string.control_connection_log, e.message ?: e.javaClass.simpleName))
-                commands.disconnected { preserve ->
+                val forReadback = commands.disconnected { preserve ->
                     DeviceRepository.update{
                         val refresh=preserve&&it.controlRefreshUntil>SystemClock.elapsedRealtime()
                         it.copy(connected=false,status=if(preserve)text(R.string.reading_settings)else text(R.string.waiting_reconnect, e.message ?: text(R.string.connection_failed)),
@@ -416,6 +448,8 @@ class ControlSession(
                             pending=if(preserve)it.pending-ControlCommands.ADAPTIVE else emptySet(),adaptiveTarget=null)
                     }
                 }
+                listener.onLost(forReadback)
+                if (!forReadback) DeviceRepository.log(strings(R.string.control_connection_log, e.message ?: e.javaClass.simpleName))
                 FrameworkBridge.publish(); DeviceRepository.saveDiagnostics()
             } finally {
                 watchdog?.cancel()
@@ -442,11 +476,12 @@ class ControlSession(
         }
     }
 
-    private fun markOpened(log: Int) {
+    private fun markOpened(log: Int): Boolean {
         val wasReadback = commands.opened()
         DeviceRepository.log(strings(log))
         DeviceRepository.update { it.copy(status = text(R.string.reading_earbud_state), connected = true) }
         listener.onOpened(wasReadback)
+        return wasReadback
     }
 
     /** True once the headset has reported its settings or identity. */
@@ -476,6 +511,8 @@ class ControlSession(
     }
 
     private companion object {
+        const val HANDSHAKE_INTERVAL_MS = 200L
+        const val NATIVE_SETTING_READBACK_MS = 500L
         const val SILENT_HANDSHAKE_MS=5000L
         const val SILENT_RETRIES=3
         const val AUDIO_WAIT_MS=3000L

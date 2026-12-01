@@ -11,7 +11,7 @@ HyperPods-X is a system-level AirPods integration module (Android app + LSPosed 
 - APKs built from the current source require **Android 16 (API 36)** or later.
 - **Supported Models**: AirPods 5, AirPods Pro 3
 - **Hook Architecture**: libxposed API 102, backed by a persistent Xiaomi Bluetooth Host Hub
-- **Current Version**: 0.5.1-dev (`com.hyper.podsrx`)
+- **Current version** [1.0.0](docs/releases/v1.0.0.md) (`com.hyper.podsrx`)
 
 > **0.5.0 Architecture Note**: Starting with 0.5.0, BLE scanning, lid open/close detection, and native popup scheduling run inside the Xiaomi Bluetooth Host Hub for faster popup latency and lower background power usage. If you maintain a fork, refer to the [v0.5.0 Release Notes](docs/releases/v0.5.0.md) and [Host Hub Migration Plan](docs/archive/HOST-HUB-MIGRATION-PLAN.md).
 
@@ -25,6 +25,7 @@ HyperPods-X is a system-level AirPods integration module (Android app + LSPosed 
   - The Host Hub stays resident in the system Bluetooth process, keeping lid detection and native popups functional even after the main app exits.
 - **System-Level Integration**
   - **Bluetooth Settings Direct Entry**: Tapping the detail arrow next to your AirPods in System Bluetooth Settings opens the HyperPods-X configuration screen directly.
+  - **System spatial audio controls** let you toggle fixed spatial audio and head tracking in the native Bluetooth details page for compatible devices. The controls reflect the same state as HyperPods-X.
   - **Device Hub Card**: Control Center's headset card supports battery monitoring, four-mode noise control switching, and Spatial Audio toggles.
 - **Dual UI Styles**
   - Ships with both **miuix** (HyperOS 4) and **iOS** (Glasmio glassmorphism) themes. Switch anytime in **More Settings → Appearance** with shared configuration and calibration data.

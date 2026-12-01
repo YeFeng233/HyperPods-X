@@ -3,12 +3,14 @@ package com.hyper.podsrx.hook;
 import android.app.BroadcastOptions;
 import android.app.KeyguardManager;
 import android.app.PendingIntent;
+import android.bluetooth.BluetoothA2dp;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothStatusCodes;
 import android.bluetooth.le.ScanResult;
 import android.content.BroadcastReceiver;
+import android.content.ContentProvider;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -132,6 +134,13 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             host.nativeAacp = NativeAacpHost.install(module, context, host.address);
             try { host.hookAirCoreRetry(module, context.getClassLoader()); }
             catch (Exception | LinkageError error) { DiagnosticLog.w(TAG, "AirCore retry hook unavailable", error); }
+            try {
+                host.hookWearPlayback(module, context.getClassLoader());
+                Compatibility.installed("AirCore wear playback");
+            } catch (Exception | LinkageError error) {
+                Compatibility.failed("AirCore wear playback", error);
+                DiagnosticLog.w(TAG, "AirCore wear playback hook unavailable", error);
+            }
             Compatibility.installed("Native AACP");
         }
         catch (Exception | LinkageError error) {
@@ -193,8 +202,41 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
 
     synchronized PendingIntent controlTarget() { return controlTarget; }
 
+    boolean requestSpatialMode(String target, int mode) {
+        PendingIntent command;
+        synchronized (this) {
+            if (closed || !ReloadLifecycle.canStartOperation() || callback == null || address.isEmpty() ||
+                    !address.equalsIgnoreCase(target) || !control.canRequestSpatialMode(mode)) return false;
+            command = controlTarget;
+        }
+        if (command == null) return false;
+        try {
+            command.send(context, 0, new Intent().putExtra("address", target)
+                .putExtra("created", SystemClock.elapsedRealtime()).putExtra("command", "spatial").putExtra("value", mode));
+            return true;
+        } catch (PendingIntent.CanceledException error) {
+            DiagnosticLog.w(TAG, "Native spatial command unavailable", error);
+            return false;
+        }
+    }
+
     boolean hasNativeAacp(String target) {
         return nativeAacp != null && nativeAacp.hasSocket(target);
+    }
+
+    private void hookWearPlayback(HyperPodsModule module, ClassLoader loader) throws ReflectiveOperationException {
+        // AirCore also sends play/pause for wear reports. EarDetectionController applies the
+        // user's preference while the app is receiving these reports on the shared socket.
+        Class<?> wearManager = Class.forName("d2.a", false, loader);
+        Method playback = wearManager.getDeclaredMethod("t", Context.class, BluetoothDevice.class,
+            int.class, BluetoothA2dp.class);
+        module.hook(playback).intercept(chain -> {
+            BluetoothDevice device = (BluetoothDevice) chain.getArg(1);
+            if (ReloadLifecycle.isActive() && device != null && controlConnected() && hasNativeAacp(device.getAddress())) {
+                return false;
+            }
+            return chain.proceed();
+        });
     }
 
     private void hookAirCoreRetry(HyperPodsModule module, ClassLoader loader) throws Exception {
@@ -222,17 +264,31 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         }
     }
 
-    /** Other hosts pull the snapshot here; it reads one volatile reference and never blocks. */
+    /** Other hosts read the snapshot here. Settings also forwards verified spatial commands. */
     private static void hookProvider(HyperPodsModule module, ClassLoader loader) throws Exception {
         Class<?> provider = Class.forName(LidRelayHost.PROVIDER, false, loader);
         Method call = provider.getDeclaredMethod("call", String.class, String.class, Bundle.class);
         module.hook(call).intercept(chain -> {
-            if (!ReloadLifecycle.isActive() || !HubWire.STATE_METHOD.equals(chain.getArg(0))) return chain.proceed();
+            Object method = chain.getArg(0);
+            if (!ReloadLifecycle.isActive() ||
+                    (!HubWire.STATE_METHOD.equals(method) && !HubWire.SPATIAL_MODE_METHOD.equals(method))) {
+                return chain.proceed();
+            }
             try {
                 HubHost hub = instance;
-                if (hub != null && hub.mayRead(Binder.getCallingUid())) return hub.state.toBundle();
+                int uid = Binder.getCallingUid();
+                if (hub == null || !hub.mayRead(uid)) return null;
+                if (HubWire.STATE_METHOD.equals(method)) return hub.state.toBundle();
+                ContentProvider endpoint = (ContentProvider) chain.getThisObject();
+                Bundle request = (Bundle) chain.getArg(2);
+                if (uid % PER_USER_RANGE != Process.SYSTEM_UID || request == null ||
+                        !"com.android.settings".equals(endpoint.getCallingPackage())) return null;
+                Bundle response = new Bundle();
+                response.putBoolean("accepted", hub.requestSpatialMode((String) chain.getArg(1),
+                    request.getInt("mode", SpatialWire.MODE_UNKNOWN)));
+                return response;
             } catch (Throwable error) {
-                DiagnosticLog.w(TAG, "Hub snapshot unavailable", error);
+                DiagnosticLog.w(TAG, "Hub provider request failed", error);
             }
             return null;
         });
@@ -663,6 +719,8 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                 return HubWire.OK;
             case HubWire.WRITE_AACP:
                 return nativeAacp != null && nativeAacp.write(HubBundles.AacpPacket.from(request)) ? HubWire.OK : HubWire.FAILED;
+            case HubWire.RESTART_AACP:
+                return nativeAacp != null && nativeAacp.restart(HubBundles.AacpPacket.from(request)) ? HubWire.OK : HubWire.FAILED;
             default:
                 return HubWire.FAILED;
         }

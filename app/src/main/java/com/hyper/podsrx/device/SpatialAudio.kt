@@ -48,6 +48,8 @@ data class SpatialState(
         compatible -> SpatialMode.FIXED
         else -> SpatialMode.OFF
     }
+    val nativeModePending:Boolean get()=modeChanging||trackingStarting||stopping||calibrationMode||selfTesting
+
     fun diagnostic(strings: Strings)=JSONObject().put("capable",capable).put("available",available).put("enabled",enabled)
         .put("codec",codec).put("rendering",rendering).put("route",route).put("compatible",compatible).put("bridge",bridge)
         .put("headAvailable",headAvailable).put("nativeActive",nativeActive)
@@ -76,7 +78,9 @@ class SpatialAudio(
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Default)
     private val audio=context.getSystemService(AudioManager::class.java)
     private val audioHostReady = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = refreshNow()
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == BluetoothAudioWire.READY || sentFromUid == android.os.Process.BLUETOOTH_UID) refreshNow()
+        }
     }
     private var observingAudioHost = false
     private val transactionMutex=Mutex()
@@ -94,6 +98,7 @@ class SpatialAudio(
     private var cleanupJob:Job?=null
     private var operation=0L
     @Volatile private var trackingRequested=false
+    private var resumeTrackingAfterReadback = false
     private var playbackJob:Job?=null
     private var session=0L
     @Volatile private var active=false
@@ -116,7 +121,8 @@ class SpatialAudio(
 
     fun start(){
         try {
-            context.registerReceiver(audioHostReady, IntentFilter(BluetoothAudioWire.READY),
+            val audioChanges = IntentFilter(BluetoothAudioWire.READY).apply { addAction(BluetoothAudioWire.CHANGED) }
+            context.registerReceiver(audioHostReady, audioChanges,
                 android.Manifest.permission.BLUETOOTH_PRIVILEGED, null, Context.RECEIVER_EXPORTED)
             observingAudioHost = true
         } catch (error: RuntimeException) {
@@ -166,7 +172,7 @@ class SpatialAudio(
         val binder=withTimeoutOrNull(1200){deferred.await()}
         remote=binder;binder
     }
-    private suspend fun request(code:Int,extra:Bundle=Bundle()):Bundle=withContext(Dispatchers.IO){
+    private suspend fun request(code:Int,extra:Bundle=Bundle(),address:String=DeviceRepository.state.value.address):Bundle=withContext(Dispatchers.IO){
         transactionMutex.withLock {
             try {
                 repeat(2) { attempt ->
@@ -174,7 +180,7 @@ class SpatialAudio(
                     val input=Parcel.obtain();val output=Parcel.obtain()
                     val answer=try {
                         input.writeInterfaceToken(SpatialWire.DESCRIPTOR)
-                        extra.putString("address",DeviceRepository.state.value.address)
+                        extra.putString("address",address)
                         extra.putBinder("client",owner)
                         input.writeBundle(extra)
                         if(!binder.transact(code,input,output,0))error(strings(R.string.bridge_version_unsupported))
@@ -199,13 +205,13 @@ class SpatialAudio(
         if(current.address.isEmpty())return
         if(!active&&!current.spatial.calibrationMode&&current.model.isNotBlank()&&current.firmware.isNotBlank())loadCalibration()
         val queriedSession=session;val wasForwarding=forwarding
-        val b=request(SpatialWire.QUERY)
+        val b=request(SpatialWire.QUERY,address=current.address)
         val bridgeReady=b.getBoolean("ok")
         val compatible=b.getBoolean("compatible")
         val tracking = b.getBoolean("nativeActive")
         val hasHead = b.getBoolean("headAvailable")
         synchronized(this){
-            if(session!=queriedSession||forwarding!=wasForwarding)return
+            if(session!=queriedSession||forwarding!=wasForwarding||DeviceRepository.state.value.address!=current.address)return
             if (bridgeReady && !compatible &&
                 (forwarding || trackingRequested && DeviceRepository.state.value.spatial.compatible)) {
                 stopMotion(text(R.string.system_spatial_disabled))
@@ -223,7 +229,9 @@ class SpatialAudio(
         DeviceRepository.saveDiagnostics()
     }
     @Synchronized fun selectMode(mode:SpatialMode){
-        val current=DeviceRepository.state.value.spatial
+        resumeTrackingAfterReadback = false
+        val device=DeviceRepository.state.value
+        val current=device.spatial
         if(current.modeChanging||finishing||current.calibrationMode||selfTesting)return
         if(mode==SpatialMode.HEAD_TRACKING){startTracking();return}
         val canStop=mode==SpatialMode.OFF&&(active||trackingRequested||forwarding)
@@ -238,7 +246,7 @@ class SpatialAudio(
                 cleanup?.join()
                 ensureActive()
                 val enabled=mode==SpatialMode.FIXED
-                val answer=request(SpatialWire.FIXED,Bundle().apply{putBoolean("enabled",enabled)})
+                val answer=request(SpatialWire.FIXED,Bundle().apply{putBoolean("enabled",enabled)},address=device.address)
                 check(answer.getBoolean("ok")){answer.getString("status",strings(R.string.spatial_mode_update_failed))}
                 refresh()
                 val reported=DeviceRepository.state.value.spatial
@@ -273,21 +281,22 @@ class SpatialAudio(
         if(trackingRequested||finishing||DeviceRepository.state.value.spatial.modeChanging||DeviceRepository.state.value.spatial.calibrationMode)return
         loadCalibration()
         if(matrix==null){notice(text(R.string.calibrate_first));return}
-        if(!DeviceRepository.state.value.connected){notice(text(R.string.connect_and_wear_both));return}
-        if(!DeviceRepository.state.value.spatial.available){notice(text(R.string.spatial_dolby_unavailable));return}
+        val device=DeviceRepository.state.value
+        if(!device.connected){notice(text(R.string.connect_and_wear_both));return}
+        if(!device.spatial.available){notice(text(R.string.spatial_dolby_unavailable));return}
         trackingRequested=true;val generation=++operation
         state{it.copy(trackingRequested=true,trackingStarting=true,requestedMode=SpatialMode.HEAD_TRACKING,notice=text(""))}
         operationJob=scope.launch{
             try{
                 prepareMotion()
-                val fixed=request(SpatialWire.FIXED,Bundle().apply{putBoolean("enabled",true)})
+                val fixed=request(SpatialWire.FIXED,Bundle().apply{putBoolean("enabled",true)},address=device.address)
                 check(fixed.getBoolean("ok")){strings(R.string.spatial_enable_failed)}
                 ensureActive()
                 synchronized(this@SpatialAudio){
                     check(operation==generation&&active&&trackingRequested)
                     neutral=latest
                 }
-                val result=request(SpatialWire.START)
+                val result=request(SpatialWire.START,address=device.address)
                 ensureActive()
                 check(result.getBoolean("ok")){strings(R.string.tracking_enable_failed)}
                 synchronized(this@SpatialAudio){
@@ -306,6 +315,7 @@ class SpatialAudio(
         }
     }
     @Synchronized fun beginCalibration(){
+        resumeTrackingAfterReadback = false
         if(finishing||trackingRequested||forwarding||DeviceRepository.state.value.spatial.modeChanging||DeviceRepository.state.value.spatial.calibrationMode)return
         if(!DeviceRepository.state.value.connected){notice(text(R.string.connect_and_wear_both));return}
         calibration=MotionCalibration();val generation=++operation
@@ -482,7 +492,36 @@ class SpatialAudio(
         request(SpatialWire.STOP)
         state{it.copy(nativeActive=false)}
     }
-    @Synchronized fun disconnected(lostControl:Boolean=true){if(lostControl)ownershipTouched=false;if(active||forwarding||trackingRequested||DeviceRepository.state.value.spatial.calibrationMode)stopMotion(text(R.string.tracking_stopped_removed));stopPlayback()}
+    @Synchronized fun controlOpened(wasReadback: Boolean) {
+        if (!wasReadback) resumeTrackingAfterReadback = false
+        refreshNow()
+    }
+
+    @Synchronized fun wearing(event: Event.Wearing) {
+        if (event.inEarCount == 0) {
+            disconnected(lostControl = false)
+        } else if (resumeTrackingAfterReadback) {
+            val cleanup = cleanupJob
+            scope.launch {
+                cleanup?.join()
+                synchronized(this@SpatialAudio) {
+                    if (resumeTrackingAfterReadback && DeviceRepository.state.value.connected) {
+                        resumeTrackingAfterReadback = false
+                        startTracking()
+                    }
+                }
+            }
+        }
+    }
+
+    @Synchronized fun disconnected(lostControl: Boolean = true, forReadback: Boolean = false) {
+        resumeTrackingAfterReadback = forReadback && (resumeTrackingAfterReadback || trackingRequested || forwarding)
+        if (lostControl) ownershipTouched = false
+        if (active || forwarding || trackingRequested || DeviceRepository.state.value.spatial.calibrationMode) {
+            stopMotion(text(if (forReadback) R.string.reading_settings else R.string.tracking_stopped_removed))
+        }
+        if (!forReadback) stopPlayback()
+    }
     private fun attributes()=AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
         .setSpatializationBehavior(AudioAttributes.SPATIALIZATION_BEHAVIOR_NEVER).build()

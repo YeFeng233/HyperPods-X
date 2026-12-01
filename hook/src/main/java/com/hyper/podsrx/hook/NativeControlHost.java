@@ -1,6 +1,5 @@
 package com.hyper.podsrx.hook;
 
-import android.app.BroadcastOptions;
 import android.app.PendingIntent;
 import android.bluetooth.BluetoothDevice;
 import android.content.ContentProvider;
@@ -82,7 +81,7 @@ final class NativeControlHost {
             // permission and repository package/signature policy.
             Object authorized = chain.proceed(new Object[] {"airpodsRepository", "get_state", new Bundle(request)});
             if (!(authorized instanceof Bundle)) return authorized;
-            Bundle answer = host.repository(action, request);
+            Bundle answer = host.repository(action, request, device.getAddress());
             return answer != null ? answer : chain.proceed();
         });
         host.register();
@@ -142,7 +141,7 @@ final class NativeControlHost {
         return value >= 0 && value <= 100 ? Integer.toString(value) : "-";
     }
 
-    private Bundle repository(String action, Bundle request) {
+    private Bundle repository(String action, Bundle request, String address) {
         String key = request.getString("extra_key", "");
         Bundle result = new Bundle(request);
         if ("check_feature_support".equals(action)) {
@@ -166,10 +165,9 @@ final class NativeControlHost {
         }
         if ("send_command".equals(action) && "hyperpods_spatial".equals(key)) {
             String value = request.getString("extra_value", "");
-            boolean accepted = ("00".equals(value) || "01".equals(value)) &&
-                preferences.getBoolean("panel_spatial_available", false) &&
-                !preferences.getBoolean("panel_spatial_pending", false) &&
-                sendAudioFixed("01".equals(value));
+            HubHost hub = HubHost.current();
+            boolean accepted = hub != null && ("00".equals(value) || "01".equals(value)) &&
+                hub.requestSpatialMode(address, "01".equals(value) ? SpatialWire.MODE_FIXED : SpatialWire.MODE_OFF);
             result.putInt("extra_command_state", accepted ? 1 : 0);
             return result;
         }
@@ -206,18 +204,6 @@ final class NativeControlHost {
             return value == 1 || value == 2 ? String.format(Locale.ROOT, "%02X", value) : "";
         }
         return null;
-    }
-
-    private boolean sendAudioFixed(boolean enabled) {
-        BroadcastOptions options = BroadcastOptions.makeBasic();
-        options.setShareIdentityEnabled(true);
-        context.sendBroadcast(new Intent(BluetoothAudioWire.SET_FIXED)
-            .setPackage(BluetoothAudioWire.HOST)
-            .putExtra("address", preferences.getString("address", ""))
-            .putExtra("enabled", enabled), null, options.toBundle());
-        preferences.edit().putBoolean("panel_spatial_enabled", enabled).apply();
-        main.post(notify);
-        return true;
     }
 
     private boolean send(String command, int value) {

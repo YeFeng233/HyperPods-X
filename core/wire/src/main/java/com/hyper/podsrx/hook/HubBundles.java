@@ -126,7 +126,7 @@ public final class HubBundles {
         }
     }
 
-    /** ON_AACP and WRITE_AACP identify a Bluetooth-host socket by its generation and bound device. */
+    /** ON_AACP, WRITE_AACP and RESTART_AACP identify a host socket by its generation and bound device. */
     public record AacpPacket(long session, String address, boolean connected, byte[] packet) {
         public Bundle toBundle() {
             Bundle out = new Bundle();
@@ -157,17 +157,19 @@ public final class HubBundles {
         public final boolean ancPending;
         /** elapsedRealtime until which a reconnect reads the settings back; 0 when none. */
         public final long refreshUntil;
-        public final boolean audioRoute, spatialEnabled, spatialAvailable, spatialPending;
+        public final boolean audioRoute, spatialAvailable, spatialPending, spatialCalibrated;
+        public final int spatialMode;
         /** Earbuds in ear, or -1 before the headset reports it. */
         public final int wearCount;
 
         public static final int[] PANEL_CONTROLS = {0x0d, 0x0a, 0x1b, 0x34};
         public static final Control DISCONNECTED = new Control(false, "", "", "", Collections.emptyList(),
-            Collections.emptyMap(), false, 0, false, false, false, false, -1);
+            Collections.emptyMap(), false, 0, false, SpatialWire.MODE_UNKNOWN, false, false, false, -1);
 
         public Control(boolean connected, String model, String name, String firmware, List<Battery> batteries,
                 Map<Integer, int[]> controls, boolean ancPending, long refreshUntil, boolean audioRoute,
-                boolean spatialEnabled, boolean spatialAvailable, boolean spatialPending, int wearCount) {
+                int spatialMode, boolean spatialAvailable, boolean spatialPending, boolean spatialCalibrated,
+                int wearCount) {
             this.connected = connected;
             this.model = model == null ? "" : model;
             this.name = name == null ? "" : name;
@@ -177,18 +179,36 @@ public final class HubBundles {
             this.ancPending = ancPending;
             this.refreshUntil = refreshUntil;
             this.audioRoute = audioRoute;
-            this.spatialEnabled = spatialEnabled;
+            this.spatialMode = spatialMode;
             this.spatialAvailable = spatialAvailable;
             this.spatialPending = spatialPending;
+            this.spatialCalibrated = spatialCalibrated;
             this.wearCount = wearCount;
+        }
+
+        public boolean spatialEnabled() {
+            return spatialMode == SpatialWire.MODE_FIXED || spatialMode == SpatialWire.MODE_HEAD_TRACKING;
+        }
+
+        public boolean canRequestSpatialMode(int mode) {
+            if (!connected || refreshUntil != 0 || !audioRoute || spatialMode == SpatialWire.MODE_UNKNOWN || spatialPending) {
+                return false;
+            }
+            return switch (mode) {
+                case SpatialWire.MODE_OFF -> true;
+                case SpatialWire.MODE_FIXED -> spatialAvailable;
+                case SpatialWire.MODE_HEAD_TRACKING -> spatialAvailable && spatialCalibrated;
+                default -> false;
+            };
         }
 
         public boolean sameContent(Control other) {
             if (other == this) return true;
             if (other == null || connected != other.connected || ancPending != other.ancPending
                     || refreshUntil != other.refreshUntil || audioRoute != other.audioRoute
-                    || spatialEnabled != other.spatialEnabled || spatialAvailable != other.spatialAvailable
-                    || spatialPending != other.spatialPending || wearCount != other.wearCount
+                    || spatialMode != other.spatialMode || spatialAvailable != other.spatialAvailable
+                    || spatialPending != other.spatialPending || spatialCalibrated != other.spatialCalibrated
+                    || wearCount != other.wearCount
                     || !model.equals(other.model) || !name.equals(other.name) || !firmware.equals(other.firmware)
                     || !batteries.equals(other.batteries) || !controls.keySet().equals(other.controls.keySet())) return false;
             for (Map.Entry<Integer, int[]> entry : controls.entrySet())
@@ -216,9 +236,11 @@ public final class HubBundles {
             out.putBoolean("ancPending", ancPending);
             out.putLong("refreshUntil", refreshUntil);
             out.putBoolean("audioRoute", audioRoute);
-            out.putBoolean("spatialEnabled", spatialEnabled);
+            out.putBoolean("spatialEnabled", spatialEnabled());
+            out.putInt("spatialMode", spatialMode);
             out.putBoolean("spatialAvailable", spatialAvailable);
             out.putBoolean("spatialPending", spatialPending);
+            out.putBoolean("spatialCalibrated", spatialCalibrated);
             out.putInt("wearCount", wearCount);
             return out;
         }
@@ -232,11 +254,14 @@ public final class HubBundles {
                 int[] value = values.getIntArray(key);
                 if (id != null && value != null) controls.put(id, value);
             }
+            boolean spatialAvailable = in.getBoolean("spatialAvailable");
+            int legacyMode = in.getBoolean("spatialEnabled") ? SpatialWire.MODE_FIXED
+                : spatialAvailable ? SpatialWire.MODE_OFF : SpatialWire.MODE_UNKNOWN;
             return new Control(in.getBoolean("connected"), in.getString("model"), in.getString("name"),
                 in.getString("firmware"), HubBundles.batteries(in.getBundle("batteries")), controls,
                 in.getBoolean("ancPending"), in.getLong("refreshUntil"), in.getBoolean("audioRoute"),
-                in.getBoolean("spatialEnabled"), in.getBoolean("spatialAvailable"),
-                in.getBoolean("spatialPending"), in.getInt("wearCount", -1));
+                in.getInt("spatialMode", legacyMode), spatialAvailable, in.getBoolean("spatialPending"),
+                in.getBoolean("spatialCalibrated"), in.getInt("wearCount", -1));
         }
     }
 

@@ -1,4 +1,4 @@
-"""Package only committed source and a verified, signed device-test build."""
+"""Package committed source and a verified, signed APK."""
 
 import argparse
 import hashlib
@@ -26,6 +26,7 @@ def main():
         raise ValueError("Invalid Glasmio source revision")
     version_file = (root / "app/build.gradle.kts").read_text(encoding="utf-8")
     version = re.search(r'versionName\s*=\s*"([^"]+)"', version_file).group(1)
+    apk_suffix = "-device-test" if version.endswith("-dev") else ""
     base_tag = "v" + version.removesuffix("-dev")
     if args.tag != base_tag and not re.fullmatch(re.escape(base_tag) + r"-r[1-9]\d*", args.tag):
         raise ValueError("Release tag does not match the app version")
@@ -47,7 +48,7 @@ def main():
     metadata = json.loads((root / "app/build/outputs/apk/deviceTest/output-metadata.json").read_text())
     if metadata["applicationId"] != "com.hyper.podsrx" or metadata["variantName"] != "deviceTest":
         raise ValueError("Unexpected APK identity or build variant")
-    if len(metadata["elements"]) != 1 or metadata["elements"][0]["versionName"] != version + "-device-test":
+    if len(metadata["elements"]) != 1 or metadata["elements"][0]["versionName"] != version + apk_suffix:
         raise ValueError("APK version does not match the source")
 
     totals = dict(tests=0, failures=0, errors=0, skipped=0)
@@ -85,7 +86,7 @@ def main():
         if Path(name).suffix.lower() in {".jks", ".keystore", ".p12", ".pfx", ".pem", ".key", ".apk"}:
             raise ValueError(f"Signing material or a binary build is tracked: {name}")
 
-    apk = output / f"HyperPods-X-{args.tag}-device-test.apk"
+    apk = output / f"HyperPods-X-{args.tag}{apk_suffix}.apk"
     shutil.copyfile(root / "app/build/outputs/apk/deviceTest/app-deviceTest.apk", apk)
     source = output / f"HyperPods-X-{args.tag}-source.zip"
     subprocess.run(["git", "archive", "--format=zip", "--prefix=HyperPods-X/", f"--output={source}", commit], cwd=root, check=True)

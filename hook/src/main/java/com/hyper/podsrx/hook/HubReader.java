@@ -180,7 +180,7 @@ final class HubReader implements SharedPreferences {
             case "panel_ear_detection": return c.control(0x0a, 0);
             case "panel_one_bud_anc": return c.control(0x1b, 0);
             case "panel_off_mode": return c.control(0x34, 0);
-            case "panel_spatial_enabled": return c.spatialEnabled;
+            case "panel_spatial_enabled": return c.spatialEnabled();
             case "panel_spatial_available": return c.spatialAvailable;
             case "panel_spatial_pending": return c.spatialPending;
             case "panel_wear_count": return wear;

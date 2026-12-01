@@ -79,7 +79,8 @@ public class HubBundlesTest {
         controls.put(0x0d, new int[] {2});
         controls.put(0x34, new int[] {1, 0});
         HubBundles.Control control = new HubBundles.Control(true, "A3064", "AirPods", "8A356",
-            List.of(new Battery(2, 70, true, true)), controls, true, 5000L, true, true, false, true, 2);
+            List.of(new Battery(2, 70, true, true)), controls, true, 5000L, true,
+            SpatialWire.MODE_HEAD_TRACKING, false, true, true, 2);
         HubBundles.Control read = HubBundles.Control.from(parcel(control.toBundle()));
         assertTrue(read.connected);
         assertEquals("A3064", read.model);
@@ -90,10 +91,41 @@ public class HubBundlesTest {
         assertEquals(7, read.control(0x0a, 7));
         assertTrue(read.ancPending);
         assertEquals(5000L, read.refreshUntil);
-        assertTrue(read.spatialEnabled);
+        assertEquals(SpatialWire.MODE_HEAD_TRACKING, read.spatialMode);
+        assertTrue(read.spatialEnabled());
         assertFalse(read.spatialAvailable);
         assertTrue(read.spatialPending);
+        assertTrue(read.spatialCalibrated);
         assertEquals(2, read.wearCount);
+    }
+
+    @Test public void nativeSpatialModeFollowsConfirmedTrackingAndCalibration() {
+        Bundle snapshot = new Bundle();
+        snapshot.putBoolean("connected", true);
+        snapshot.putBoolean("audioRoute", true);
+        snapshot.putBoolean("spatialAvailable", true);
+        snapshot.putInt("spatialMode", SpatialWire.MODE_FIXED);
+        HubBundles.Control fixed = HubBundles.Control.from(snapshot);
+        assertTrue(fixed.canRequestSpatialMode(SpatialWire.MODE_OFF));
+        assertFalse(fixed.canRequestSpatialMode(SpatialWire.MODE_HEAD_TRACKING));
+
+        snapshot.putBoolean("spatialCalibrated", true);
+        HubBundles.Control calibrated = HubBundles.Control.from(snapshot);
+        assertFalse(fixed.sameContent(calibrated));
+        assertTrue(calibrated.canRequestSpatialMode(SpatialWire.MODE_HEAD_TRACKING));
+        snapshot.putInt("spatialMode", SpatialWire.MODE_HEAD_TRACKING);
+        assertFalse(calibrated.sameContent(HubBundles.Control.from(snapshot)));
+
+        snapshot.putBoolean("spatialPending", true);
+        assertFalse(HubBundles.Control.from(snapshot).canRequestSpatialMode(SpatialWire.MODE_FIXED));
+    }
+
+    @Test public void legacySpatialStatePreservesOnAndOff() {
+        Bundle legacy = new Bundle();
+        legacy.putBoolean("spatialAvailable", true);
+        assertEquals(SpatialWire.MODE_OFF, HubBundles.Control.from(legacy).spatialMode);
+        legacy.putBoolean("spatialEnabled", true);
+        assertEquals(SpatialWire.MODE_FIXED, HubBundles.Control.from(legacy).spatialMode);
     }
 
     @Test public void stateSurvivesTheTrip() {
@@ -170,11 +202,14 @@ public class HubBundlesTest {
         Map<Integer, int[]> a = new LinkedHashMap<>(), b = new LinkedHashMap<>();
         a.put(0x0d, new int[] {2});
         b.put(0x0d, new int[] {2});
-        HubBundles.Control one = new HubBundles.Control(true, "m", "n", "f", List.of(), a, false, 0, false, false, false, false, 2);
-        HubBundles.Control two = new HubBundles.Control(true, "m", "n", "f", List.of(), b, false, 0, false, false, false, false, 2);
+        HubBundles.Control one = new HubBundles.Control(true, "m", "n", "f", List.of(), a,
+            false, 0, false, SpatialWire.MODE_UNKNOWN, false, false, false, 2);
+        HubBundles.Control two = new HubBundles.Control(true, "m", "n", "f", List.of(), b,
+            false, 0, false, SpatialWire.MODE_UNKNOWN, false, false, false, 2);
         assertTrue(one.sameContent(two));
         b.put(0x0d, new int[] {3});
-        HubBundles.Control three = new HubBundles.Control(true, "m", "n", "f", List.of(), b, false, 0, false, false, false, false, 2);
+        HubBundles.Control three = new HubBundles.Control(true, "m", "n", "f", List.of(), b,
+            false, 0, false, SpatialWire.MODE_UNKNOWN, false, false, false, 2);
         assertFalse(one.sameContent(three));
     }
 
