@@ -1,34 +1,35 @@
 package com.hyper.podsrx.ui
 
-import android.graphics.Paint
-import android.graphics.Rect
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import com.hyper.podsrx.R
 import top.yukonga.miuix.kmp.basic.*
+import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Back
-import top.yukonga.miuix.kmp.icon.extended.More
+import top.yukonga.miuix.kmp.icon.symbol.*
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** Status colors belong to the native renderer, not the shared settings catalog. */
 internal object MiuixStatusColors {
     val charging = Color(0xff55b94c)
-    val lowBattery = Color(0xffe34d59)
+    val lowBattery: Color
+        @Composable get() = MiuixTheme.colorScheme.error
 
     /** Native day/night foregrounds with uniform opacity across unselected modes. */
     fun listeningIcon(mode: Int, selected: Boolean, dark: Boolean): Color {
@@ -76,39 +77,59 @@ internal fun Action(label: String, modifier: Modifier = Modifier, onClick: () ->
 
 @Composable
 internal fun NavigationButton(label: String, back: Boolean, onClick: () -> Unit) {
-    IconButton(onClick = onClick, modifier = Modifier.padding(horizontal = 8.dp)) {
-        Icon(if (back) MiuixIcons.Back else MiuixIcons.More, label,
-            tint = MiuixTheme.colorScheme.onBackground)
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    GlassIconButton(onClick = onClick) {
+        Icon(
+            painter = rememberSymbolPainter(if (back) MiuixIcons.Symbol.ChevronBackward else MiuixIcons.Symbol.More),
+            contentDescription = label,
+            modifier = Modifier.size(28.dp).graphicsLayer { scaleX = if (back && rtl) -1f else 1f },
+            tint = MiuixTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+private val batterySymbols by lazy {
+    with(MiuixIcons.Symbol) {
+        listOf(
+            BatteryNew10Normal to BatteryNew10Charging,
+            BatteryNew20Normal to BatteryNew20Charging,
+            BatteryNew30Normal to BatteryNew30Charging,
+            BatteryNew40Normal to BatteryNew40Charging,
+            BatteryNew50Normal to BatteryNew50Charging,
+            BatteryNew60Normal to BatteryNew60Charging,
+            BatteryNew70Normal to BatteryNew70Charging,
+            BatteryNew80Normal to BatteryNew80Charging,
+            BatteryNew90Normal to BatteryNew90Charging,
+            BatteryNew100Normal to BatteryNew100Charging,
+        )
     }
 }
 
 @Composable
 internal fun BatteryGlyph(battery: BatteryPresentation) {
-    // The source font has ten native fill levels, followed by ten charging variants.
+    val slot = Modifier.size(26.dp, 16.dp).clearAndSetSemantics {}
     val level = battery.level
-    val step = ((level ?: 0).coerceIn(1, 100) - 1) / 10
-    val codePoint = (if (battery.charging) 0xf03eb else 0xf03e1) + step
-    val glyph = remember(codePoint) { String(Character.toChars(codePoint)) }
-    val resources = LocalContext.current.resources
-    val typeface = remember(resources) { resources.getFont(R.font.hyperos_battery_symbols) }
-    val color = when {
+    if (level == null) {
+        Spacer(slot)
+        return
+    }
+    val (normal, charging) = batterySymbols[(level.coerceIn(1, 100) - 1) / 10]
+    val symbol = if (battery.charging) charging else normal
+    val painter = rememberSymbolPainter(symbol)
+    val tint = when {
         battery.charging -> MiuixStatusColors.charging
-        level != null && level <= 20 -> MiuixStatusColors.lowBattery
+        level <= 20 -> MiuixStatusColors.lowBattery
         else -> MiuixTheme.colorScheme.onSurfaceSecondary
     }
-    Box(Modifier.size(26.dp, 16.dp).clearAndSetSemantics {}.drawWithCache {
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            this.typeface = typeface
-            // This is an icon: its dp size is independent of adjacent text's font scaling.
-            textSize = 13.dp.toPx()
-            this.color = color.toArgb()
+    val filter = remember(tint) { ColorFilter.tint(tint) }
+    Canvas(slot) {
+        // HyperOS Symbols uses 1000 units per em. The battery contours span x=125..1894;
+        // their vertical ink centers are 375 (normal) and 378 (charging) at Regular weight.
+        val unit = 13.dp.toPx() / 1000f
+        val inkCenterY = if (battery.charging) 378f else 375f
+        val viewport = Size(symbol.advanceWidth * unit, symbol.emHeight * unit)
+        translate(center.x - 1009.5f * unit, center.y - (symbol.ascent - inkCenterY) * unit) {
+            with(painter) { draw(size = viewport, colorFilter = filter) }
         }
-        val bounds = Rect()
-        paint.getTextBounds(glyph, 0, glyph.length, bounds)
-        val x = (size.width - bounds.left - bounds.right) / 2f
-        val baseline = (size.height - bounds.top - bounds.bottom) / 2f
-        onDrawBehind {
-            if (level != null) drawContext.canvas.nativeCanvas.drawText(glyph, x, baseline, paint)
-        }
-    })
+    }
 }

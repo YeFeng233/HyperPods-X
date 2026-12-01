@@ -1,3 +1,5 @@
+@file:OptIn(top.yukonga.miuix.kmp.interfaces.ExperimentalScrollBarApi::class)
+
 package com.hyper.podsrx.ui
 
 import androidx.compose.foundation.background
@@ -7,26 +9,36 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.hyper.podsrx.R
+import com.hyper.podsrx.i18n.rememberStrings
 import top.yukonga.miuix.kmp.basic.*
-import top.yukonga.miuix.kmp.blur.BlendColorEntry
-import top.yukonga.miuix.kmp.blur.BlurColors
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
-import top.yukonga.miuix.kmp.blur.textureBlur
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.squircle.squircleSurface
+import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+
+internal val LocalMiuixPageBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
 
 /** Each retained page owns its title, scroll physics, insets and backdrop. */
 @Composable
@@ -35,8 +47,10 @@ internal fun MiuixPageScaffold(
     onBack: () -> Unit,
     onMore: (() -> Unit)? = null,
     startsWithHeading: Boolean = false,
+    overlay: @Composable () -> Unit = {},
     content: LazyListScope.() -> Unit,
 ) {
+    val strings = rememberStrings()
     val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior(rememberTopAppBarState())
     val window = LocalWindowInfo.current.containerSize
@@ -45,67 +59,74 @@ internal fun MiuixPageScaffold(
     val windowHeight = with(density) { window.height.toDp() }
     val compactAppBar = windowWidth >= 600.dp || windowHeight < 480.dp
     val centered = ((windowWidth - 800.dp) / 2).coerceAtLeast(0.dp)
-    val direction = LocalLayoutDirection.current
-    val horizontalInsets = WindowInsets.navigationBars.union(WindowInsets.displayCutout).asPaddingValues()
-    val start = maxOf(centered, horizontalInsets.calculateStartPadding(direction))
-    val end = maxOf(centered, horizontalInsets.calculateEndPadding(direction))
-    val surface = MiuixTheme.colorScheme.surface
-    val backdrop = rememberLayerBackdrop {
-        drawRect(surface)
-        drawContent()
-    }
-    val barModifier = Modifier.textureBlur(
-        backdrop = backdrop,
-        shape = RectangleShape,
-        blurRadius = 25f,
-        colors = BlurColors(blendColors = listOf(BlendColorEntry(surface.copy(alpha = .8f)))),
-    )
-    Scaffold(
-        contentWindowInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout),
-        topBar = {
-            val navigation: @Composable () -> Unit = { NavigationButton("返回", true, onBack) }
-            val actions: @Composable RowScope.() -> Unit = {
-                onMore?.let { NavigationButton("更多设置", false, it) }
+    val backdrop = if (isRuntimeShaderSupported()) {
+        rememberLayerBackdrop(backgroundColor = MiuixTheme.colorScheme.surface)
+    } else null
+    val onOverscroll = remember(scrollBehavior) { { offset: Float -> scrollBehavior.state.overscrollOffset = offset } }
+    CompositionLocalProvider(LocalMiuixPageBackdrop provides backdrop) {
+        Scaffold(
+            topBar = {
+                GlassTopAppBar(
+                    title = title,
+                    expandable = !compactAppBar,
+                    backdrop = backdrop,
+                    progressiveBlur = backdrop != null,
+                    scrollBehavior = scrollBehavior,
+                    navigationIcon = { NavigationButton(strings(R.string.back), true, onBack) },
+                    actions = { onMore?.let { NavigationButton(strings(R.string.more_settings), false, it) } },
+                )
+            },
+        ) { padding ->
+            val listPadding = remember(centered, padding) {
+                object : PaddingValues {
+                    override fun calculateLeftPadding(layoutDirection: LayoutDirection) =
+                        maxOf(centered, padding.calculateLeftPadding(layoutDirection))
+                    override fun calculateRightPadding(layoutDirection: LayoutDirection) =
+                        maxOf(centered, padding.calculateRightPadding(layoutDirection))
+                    override fun calculateTopPadding() = padding.calculateTopPadding()
+                    override fun calculateBottomPadding() = padding.calculateBottomPadding() + 12.dp
+                }
             }
-            if (compactAppBar) {
-                SmallTopAppBar(title = title, modifier = barModifier, color = Color.Transparent,
-                    navigationIcon = navigation, actions = actions)
-            } else {
-                TopAppBar(title = title, modifier = barModifier, color = Color.Transparent,
-                    navigationIcon = navigation, actions = actions, scrollBehavior = scrollBehavior)
+            Box(Modifier.fillMaxSize()) {
+                Box(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().consumeWindowInsets(padding)
+                            .scrollEndHaptic().overScrollVertical(onOffsetChanged = onOverscroll)
+                            .nestedScroll(scrollBehavior.nestedScrollConnection),
+                        contentPadding = listPadding,
+                    ) {
+                        if (!startsWithHeading) item("page-top-spacing") { Spacer(Modifier.height(12.dp)) }
+                        content()
+                    }
+                    VerticalScrollBar(
+                        adapter = rememberScrollBarAdapter(listState),
+                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                        trackPadding = padding,
+                        topAppBarScrollBehavior = scrollBehavior,
+                    )
+                }
+                overlay()
             }
-        },
-    ) { padding ->
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize().consumeWindowInsets(padding)
-                .scrollEndHaptic().overScrollVertical()
-                .then(if (compactAppBar) Modifier else Modifier.nestedScroll(scrollBehavior.nestedScrollConnection))
-                .layerBackdrop(backdrop),
-            contentPadding = PaddingValues(start = start, end = end, top = padding.calculateTopPadding()),
-        ) {
-            if (!startsWithHeading) item("page-top-spacing") { Spacer(Modifier.height(12.dp)) }
-            content()
-            item("page-bottom-spacing") { Spacer(Modifier.height(24.dp).navigationBarsPadding()) }
         }
     }
 }
 
 internal fun LazyListScope.miuixHeader(key: String, title: String) {
-    item(key) { SmallTitle(title, Modifier.semantics { heading() }) }
+    item(key, contentType = "heading") { SmallTitle(title, Modifier.animateItem().semantics { heading() }) }
 }
 
 /** Composite widgets keep their own native card; this helper owns only outer page spacing. */
 internal fun LazyListScope.miuixItem(key: String, content: @Composable () -> Unit) {
-    item(key) { Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 12.dp)) { content() } }
+    item(key) { Box(Modifier.animateItem().fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp)) { content() } }
 }
 
 internal fun LazyListScope.miuixFootnote(key: String, text: String) {
     if (text.isBlank()) return
-    item(key) {
+    item(key, contentType = "footnote") {
         Text(text, style = MiuixTheme.textStyles.footnote1,
             color = MiuixTheme.colorScheme.onSurfaceSecondary,
-            modifier = Modifier.padding(horizontal = 28.dp).padding(bottom = 12.dp))
+            modifier = Modifier.animateItem().padding(horizontal = 28.dp).padding(bottom = 12.dp))
     }
 }
 
@@ -119,7 +140,8 @@ internal fun <T> LazyListScope.miuixGroupedItems(
 ) {
     if (items.isEmpty()) return
     title?.let { miuixHeader(keyPrefix + ".title", it) }
-    itemsIndexed(items = items, key = { _, row -> keyPrefix + "." + itemKey(row) }) { index, row ->
+    itemsIndexed(items = items, key = { _, row -> keyPrefix + "." + itemKey(row) },
+        contentType = { _, _ -> "preference" }) { index, row ->
         val first = index == 0
         val last = index == items.lastIndex
         val color = MiuixTheme.colorScheme.surfaceContainer
@@ -130,7 +152,13 @@ internal fun <T> LazyListScope.miuixGroupedItems(
             bottomStart = if (last) 16.dp else 0.dp,
             bottomEnd = if (last) 16.dp else 0.dp,
         ) else Modifier.background(color)
-        Box(Modifier.padding(horizontal = 12.dp).padding(bottom = if (last) 12.dp else 0.dp)
-            .fillMaxWidth().then(segment)) { itemContent(row) }
+        val seam = if (!last && color.alpha == 1f) Modifier.drawBehind {
+            // Cover the shared edge when navigation scales the page's render layer.
+            drawRect(color, Offset(0f, (size.height - 2f).coerceAtLeast(0f)), Size(size.width, 4f))
+        } else Modifier
+        CompositionLocalProvider(LocalContentColor provides MiuixTheme.colorScheme.onSurfaceContainer) {
+            Box(Modifier.animateItem().fillMaxWidth().padding(horizontal = 12.dp)
+                .padding(bottom = if (last) 6.dp else 0.dp).then(seam).then(segment)) { itemContent(row) }
+        }
     }
 }

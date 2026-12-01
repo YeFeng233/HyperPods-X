@@ -27,7 +27,7 @@ HyperPods-X 是面向小米 HyperOS 的 AirPods 系统级集成模块（Android 
   - **系统蓝牙设置直达**：点击系统蓝牙列表中 AirPods 右侧箭头，直接跳转至 HyperPods-X 配置页。
   - **融合设备中心卡片**：控制中心耳机大卡片支持电量查看、四档降噪模式切换与空间音频开关。
 - **双风格控制面板**
-  - 内置 **miuix**（HyperOS 原生风格）与 **iOS**（Glasmio 玻璃拟态）两套界面，可在「更多设置 → 外观」中切换，配置与校准数据完全互通。
+  - 内置 **miuix**（HyperOS 4 风格）与 **iOS**（Glasmio 玻璃拟态）两套界面，可在「更多设置 → 外观」中切换，配置与校准数据完全互通。
 - **降噪与手势定制**
   - **降噪模式**：支持关闭、通透、降噪，以及自适应降噪幅度 0–100 连续微调。
   - **手势与提示音**：支持连按速度、长按时长、柄部滑动音量、提示音音量、单耳降噪与入睡自动暂停。
@@ -88,13 +88,15 @@ HyperPods-X v0.6.0 的动态头部追踪已通过真机验证。
 ### 环境要求
 
 - Git、Python 3.11+、JDK 21
-- Android SDK Platform 37.0、Build Tools 37.0.0
+- Android SDK Platform 37.0、37.1 和 37.2、Build Tools 37.0.0
 - NDK 27.1.12297006、CMake 3.22.1（Glasmio 原生渲染所需）
+
+miuix 快照来自 GitHub Packages。在用户级 `~/.gradle/gradle.properties` 设置 `gpr.user` 和具有 `read:packages` 权限的个人访问令牌（classic）`gpr.key`。
 
 ### 构建步骤
 
 1. 在 `local.properties` 中配置 `sdk.dir`。
-2. 运行初始化脚本拉取 Glasmio 源码与 SF Pro 字体依赖：
+2. 构建默认使用同级 `../Glasmio` 工作区。首次运行以下命令会在该目录缺失时克隆 Glasmio 默认分支，并准备 SF Pro 字体：
    ```bash
    python scripts/prepare-ui.py --fonts
    ```

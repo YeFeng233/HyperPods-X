@@ -1,6 +1,9 @@
 package com.hyper.podsrx.ui
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
@@ -20,7 +23,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.hyper.podsrx.R
 import com.hyper.podsrx.device.PodsService
 import com.hyper.podsrx.device.PodsState
@@ -98,63 +100,62 @@ internal fun ListeningControls(
     val ui = intentPresentation(state, strings, controller.intent)
     val caption = ui.modeNotice.ifBlank { if (ui.showAdaptive) ui.strengthNotice else "" }
     SettingsCard {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 16.dp)) {
+        Column(Modifier.padding(16.dp)) {
             Row(Modifier.fillMaxWidth().selectableGroup()) {
                 SettingsCatalog.listeningChoices.forEach { choice ->
+                    val label = strings(choice.labelRes)
                     val selected = ui.mode == choice.value
-                    // Adaptive audio does not change the native selector's four-item layout.
                     val enabled = ui.modeEnabled && (choice.value != 1 || state.controls[0x34]?.firstOrNull() != 2)
-                    Column(Modifier.weight(1f)
-                        .graphicsLayer { alpha = if (enabled || selected) 1f else .4f },
-                        horizontalAlignment = Alignment.CenterHorizontally) {
+                    val interaction = remember { MutableInteractionSource() }
+                    Column(
+                        modifier = Modifier.weight(1f)
+                            .selectable(
+                                selected = selected, enabled = enabled, role = Role.RadioButton,
+                                interactionSource = interaction, indication = null,
+                                onClick = { if (!selected) controller.mode(choice.value) },
+                            )
+                            .semantics { contentDescription = label }
+                            .graphicsLayer { alpha = if (enabled || selected) 1f else .4f },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
                         Box(Modifier.height(64.dp), contentAlignment = Alignment.Center) {
-                            NativeListeningIcon(choice.value, strings(choice.labelRes), selected, enabled) {
-                                if (!selected) controller.mode(choice.value)
-                            }
+                            NativeListeningIcon(choice.value, selected, interaction)
                         }
-                        if (caption.isBlank()) Text(strings(choice.labelRes), fontSize = 15.sp, lineHeight = 20.sp,
+                        Text(
+                            text = label, style = MiuixTheme.textStyles.body2,
                             color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(top = 4.dp).heightIn(min = 22.dp).clearAndSetSemantics {})
+                            modifier = Modifier.padding(top = 4.dp).clearAndSetSemantics {},
+                        )
                     }
                 }
             }
             if (caption.isNotBlank()) ListeningNotice(caption)
             if (ui.showAdaptive) {
-                Spacer(Modifier.height(12.dp))
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val cellWidth = maxWidth / SettingsCatalog.listeningChoices.size
-                    val firstDiameter = if (ui.mode == SettingsCatalog.listeningChoices.first().value) 59.8.dp else 48.dp
-                    val lastDiameter = if (ui.mode == SettingsCatalog.listeningChoices.last().value) 59.8.dp else 48.dp
-                    AdaptiveStrengthControl(state, showNotice = false,
-                        modifier = Modifier.padding(
-                            start = ((cellWidth - firstDiameter) / 2).coerceAtLeast(0.dp),
-                            end = ((cellWidth - lastDiameter) / 2).coerceAtLeast(0.dp),
-                        ))
-                }
+                AdaptiveStrengthControl(state, showNotice = false, modifier = Modifier.padding(top = 16.dp))
             }
         }
     }
 }
 
 @Composable
-private fun NativeListeningIcon(mode: Int, label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    val dark = isSystemInDarkTheme()
+private fun NativeListeningIcon(mode: Int, selected: Boolean, interaction: MutableInteractionSource) {
     val resource = when (mode) {
         2 -> R.drawable.listening_anc
         3 -> R.drawable.listening_transparency
         4 -> R.drawable.listening_adaptive
         else -> R.drawable.listening_off
     }
-    Box(Modifier.size(if (selected) 59.8.dp else 48.dp)
-        .clip(CircleShape)
-        .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
-        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+    Box(
+        modifier = Modifier.size(if (selected) 59.8.dp else 48.dp)
+            .clip(CircleShape).indication(interaction, LocalIndication.current),
+        contentAlignment = Alignment.Center,
+    ) {
         Image(painterResource(if (selected) R.drawable.miuix_listening_selected else R.drawable.miuix_listening_background),
             null, modifier = Modifier.matchParentSize())
-        // SrcIn tint keeps each PNG pixel's alpha, including the off symbol's faint ring.
+        // Preserve the partial alpha in the native noise-control artwork.
         Icon(painterResource(resource), null, Modifier.size(30.dp),
-            tint = MiuixStatusColors.listeningIcon(mode, selected, dark))
+            tint = MiuixStatusColors.listeningIcon(mode, selected, isSystemInDarkTheme()))
     }
 }
 
@@ -166,14 +167,30 @@ internal fun AdaptiveStrengthControl(state: PodsState, showNotice: Boolean = tru
     val ui = intentPresentation(state, strings, controller.intent)
     val notice = ui.modeNotice.ifBlank { ui.strengthNotice }
     Column(modifier.fillMaxWidth()) {
-        Slider(value = (ui.strength ?: 50).toFloat(), enabled = ui.strengthEnabled,
-            valueRange = 0f..100f, onValueChange = { value ->
+        val label = strings(R.string.adaptive_noise_strength)
+        Slider(
+            value = (ui.strength ?: 50).toFloat(), enabled = ui.strengthEnabled,
+            valueRange = 0f..100f,
+            keyPoints = remember { SettingsCatalog.adaptiveAnchors.map(Int::toFloat) },
+            showKeyPoints = true, magnetThreshold = 0f,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+            onValueChange = { value ->
                 if (ui.strengthEnabled) controller.strength(adaptiveStrengthAt(value / 100f))
-            })
-        if (notice.isBlank()) Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            SettingsCatalog.adaptiveAnchors.forEach { anchor ->
-                Text(com.hyper.podsrx.ui.ios.adaptiveStrengthLabel(anchor, strings), style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceSecondary)
+            },
+        )
+        if (notice.isBlank()) Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            SettingsCatalog.adaptiveAnchors.forEachIndexed { index, anchor ->
+                Text(
+                    text = com.hyper.podsrx.ui.ios.adaptiveStrengthLabel(anchor, strings),
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceSecondary,
+                    modifier = Modifier.weight(1f),
+                    textAlign = when (index) {
+                        0 -> TextAlign.Start
+                        SettingsCatalog.adaptiveAnchors.lastIndex -> TextAlign.End
+                        else -> TextAlign.Center
+                    },
+                )
             }
         }
         else if (showNotice) ListeningNotice(notice)

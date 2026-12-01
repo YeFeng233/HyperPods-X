@@ -15,12 +15,15 @@ import zipfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--glasmio-commit", help="Glasmio source revision used to build the APK.")
     parser.add_argument("--signature-report", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=Path("dist/github-release"))
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?", args.tag):
         raise ValueError("Invalid release tag")
+    if args.glasmio_commit is not None and not re.fullmatch(r"[0-9a-f]{40}", args.glasmio_commit):
+        raise ValueError("Invalid Glasmio source revision")
     version_file = (root / "app/build.gradle.kts").read_text(encoding="utf-8")
     version = re.search(r'versionName\s*=\s*"([^"]+)"', version_file).group(1)
     base_tag = "v" + version.removesuffix("-dev")
@@ -100,6 +103,8 @@ def main():
         "unit_tests": totals,
         "lint": lint,
     }
+    if args.glasmio_commit is not None:
+        info["glasmio_commit"] = args.glasmio_commit
     if os.environ.get("GITHUB_RUN_ID"):
         info["workflow_run_url"] = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     build_info = output / "build-info.json"

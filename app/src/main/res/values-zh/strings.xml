@@ -527,6 +527,8 @@
     <string name="model_name">"型号名称"</string>
     <string name="model_number">"型号号码"</string>
     <string name="version">"版本"</string>
+    <string name="no_app_to_open_link">"没有可打开此链接的应用。"</string>
+    <string name="view_source">"查看源代码"</string>
     <string name="about_hyperpods">"关于 HyperPods-X"</string>
     <string name="action_failed">"未能完成操作"</string>
     <string name="ok">"好"</string>

@@ -10,10 +10,11 @@ interface remains the default. The PR's native Fusion-control bridge and scoped
 Bluetooth/MiLink adapters are integrated alongside both interface styles, with
 bound-device freshness checks and commands routed through the existing session.
 
-Glasmio is compiled from https://github.com/NEORUAA/Glasmio at
-`032a88914a582bdcd270b13af7f8566ac9070b01`, under Apache-2.0.
-Glasmio incorporates Backdrop, Shapes and Capsule graphics dependencies and
-Material icon fallbacks; dependency license and notice resources are retained.
+Glasmio (https://github.com/NEORUAA/Glasmio) is compiled from source under Apache-2.0.
+Glasmio uses Backdrop, Shapes, Capsule, the Apache-2.0 SFCompose renderer,
+and Material icon fallbacks. Apple's original terms apply to the CoreGlyphs
+symbol assets. See the SFCompose notices:
+https://github.com/Nevodev/SFCompose/blob/4e37eea0b40bb5443bf104d2bc637e706b73a8ad/THIRD_PARTY_NOTICES.md
 
 The user-selected SF Pro build inputs come from
 https://github.com/bradleyhodges/SFWindows/releases/tag/v27.0.1789118100.
@@ -42,11 +43,11 @@ Source: https://github.com/librepods-org/librepods/tree/main/android/app/src/mai
 HyperPods was researched for Xiaomi integration ideas. Its old Xposed/Yuki entry and
 bundled artwork were not copied. Source: https://github.com/Mo-SeTian/HyperPods/tree/aap
 
-Runtime dependencies include Miuix 0.9.4 (Apache-2.0), libxposed API/Service 102.0.0
+Runtime dependencies include Miuix 0.9.5-593e74a4-SNAPSHOT (Apache-2.0), libxposed API/Service 102.0.0
 (Apache-2.0), HiddenApiBypass 6.2 (Apache-2.0), Kotlin, Compose, AndroidX and coroutines.
 GPL-3.0 and Apache-2.0 license texts and this notice are included in the app's
 `assets/licenses/`. Dependency META-INF license/notice resources are merged, not excluded.
-Miuix: https://github.com/compose-miuix-ui/miuix/tree/v0.9.4
+Miuix: https://github.com/compose-miuix-ui/miuix/tree/593e74a4aecad2ab64754a2be5507d7f0426b193
 libxposed: https://github.com/libxposed
 HiddenApiBypass: https://github.com/LSPosed/AndroidHiddenApiBypass
 
@@ -201,8 +202,15 @@ above. The historical slider attribution is retained for earlier versions.
 
 ## Miuix settings renderer
 
+The About screen and its animated background are adapted from the
+[miuix demo](https://github.com/compose-miuix-ui/miuix/tree/593e74a4aecad2ab64754a2be5507d7f0426b193/example/shared/src/commonMain/kotlin).
+Copyright 2025–2026, compose-miuix-ui contributors. Licensed under Apache-2.0.
+The icon uses the HyperPods SVG as an alpha mask. The rendering reference is the
+[InstallerX-Revived About screen](https://github.com/wxxsfxyzm/InstallerX-Revived/blob/caccb787c1a4189da3f917eb990fb949305e3899/app/src/main/java/com/rosan/installer/ui/page/miuix/settings/preferred/about/MiuixAboutPage.kt)
+(Copyright 2025–2026, InstallerX Revived contributors, GPL-3.0-only).
+
 The Miuix settings renderer follows Mishka's UI guidelines at commit
 `bbd7960527d38c50b330a5e72ff93b605d1df644`, adapted in
-`docs/MIUIX-UI-GUIDELINES.md`. Its native headphone artwork and battery-symbol font
-subset retain the OEM owners' rights; see `docs/ARTWORK-SOURCES.md` for provenance.
+`docs/MIUIX-UI-GUIDELINES.md`. The HyperOS 4 controls and battery symbols come from miuix.
+The native headphone artwork retains its OEM attribution in `docs/ARTWORK-SOURCES.md`.
 These resources do not replace the iOS theme's assets.

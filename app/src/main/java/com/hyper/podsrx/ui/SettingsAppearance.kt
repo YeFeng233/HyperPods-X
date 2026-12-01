@@ -3,6 +3,9 @@ package com.hyper.podsrx.ui
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.hyper.podsrx.ui.ios.IosSettingsScreen
+import top.yukonga.miuix.kmp.theme.ColorSchemeMode
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.ThemeController
 
 internal val LocalChangeUiStyle = staticCompositionLocalOf<(UiStyle) -> Unit> {
     error("Settings appearance host is required")
@@ -30,7 +33,10 @@ fun HyperPodsScreen(
             if (style == UiStyle.IOS) {
                 IosSettingsScreen(externalSettings, entryPage, onConnect, onOverlay, onSystemBluetooth, onFinish)
             } else {
-                MiuixSettingsScreen(externalSettings, entryPage, onConnect, onOverlay, onSystemBluetooth, onFinish)
+                val theme = remember { ThemeController(ColorSchemeMode.System) }
+                MiuixTheme(controller = theme) {
+                    MiuixSettingsScreen(externalSettings, entryPage, onConnect, onOverlay, onSystemBluetooth, onFinish)
+                }
             }
         }
     }

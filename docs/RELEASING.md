@@ -7,7 +7,7 @@ HyperPods-X 借助 GitHub Actions 实现了自动化构建、质量门禁检查�
 ## 1. 自动化流水线触发
 
 在 GitHub 仓库的 **Actions** 页面中选择 **Build and release** 工作流，点击 **Run workflow**：
-- **`tag_name`**：输入本次发布对应的版本标签（如 `v0.5.0`，需与 `app/build.gradle.kts` 中的 `versionName` 严格保持一致）；
+- **`release_tag`**：输入与应用版本和发布说明对应的标签，例如 `v0.6.0`。
 - **`publish_release`**：默认 `false` 仅执行构建与门禁检查，并在 Artifacts 中提供测试包下载；设为 `true` 时将在通过检查后正式创建 GitHub Release；
 - **`prerelease`**：针对预览包开启预览标记。
 
@@ -36,5 +36,5 @@ HyperPods-X 借助 GitHub Actions 实现了自动化构建、质量门禁检查�
 正式发布时将打包并上传以下文件：
 - `HyperPods-X-v<版本>-device-test.apk`：经过优化混淆与签名的可安装预览包；
 - `HyperPods-X-v<版本>-source.zip`：对应 Git 提交的干净源码归档包；
-- `build-info.json`：构建环境、提交哈希、证书公钥指纹与测试通过统计；
+- `build-info.json` 记录 HyperPods-X 和 Glasmio 的实际提交、APK 版本、签名证书指纹及测试结果。
 - `SHA256SUMS`：所有发布资产的 SHA-256 校验和文件。

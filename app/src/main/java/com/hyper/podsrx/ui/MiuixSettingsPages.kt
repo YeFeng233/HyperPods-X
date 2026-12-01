@@ -5,14 +5,11 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.hyper.podsrx.BuildConfig
 import com.hyper.podsrx.R
 import com.hyper.podsrx.device.*
 import com.hyper.podsrx.i18n.AppLanguage
@@ -22,7 +19,9 @@ import com.hyper.podsrx.i18n.rememberStrings
 import com.hyper.podsrx.i18n.setAppLanguage
 import androidx.compose.ui.platform.LocalContext
 import top.yukonga.miuix.kmp.basic.*
-import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
+import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
+import top.yukonga.miuix.kmp.preference.RadioButtonLocation
+import top.yukonga.miuix.kmp.preference.RadioButtonPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal fun LazyListScope.miuixSettingsPageContent(
@@ -38,10 +37,9 @@ internal fun LazyListScope.miuixSettingsPageContent(
         page == "spatial" -> spatialSettings(state, strings)
         page == "equalizer" -> equalizerSettings(state)
         page == "battery" -> batterySettings(state)
-        page == "module" -> moduleSettings(state, onOverlay, onSystemBluetooth, navigate)
+        page == "module" -> moduleSettings(state, onOverlay, onSystemBluetooth, navigate, strings)
         page == "connection" -> connectionSettings(state, onConnect, onSystemBluetooth)
         page == "diagnostics" -> diagnosticsSettings(state, strings)
-        page == "about" -> aboutSettings(state, navigate)
         page == "licenses" -> licenseSettings()
     }
 }
@@ -187,9 +185,11 @@ private fun LazyListScope.controlChoices(
 
 @Composable
 private fun ChoiceRow(title: String, checked: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    BasicComponent(title = title, onClick = onClick, enabled = enabled, role = Role.RadioButton,
+    RadioButtonPreference(
+        title = title, selected = checked, onClick = onClick, enabled = enabled,
+        radioButtonLocation = RadioButtonLocation.End,
         modifier = Modifier.semantics { selected = checked },
-        endActions = { RadioButton(checked, null, enabled = enabled, modifier = Modifier.clearAndSetSemantics {}) })
+    )
 }
 
 private fun LazyListScope.spatialSettings(state: PodsState, strings: Strings) {
@@ -273,11 +273,14 @@ private fun LazyListScope.batterySettings(state: PodsState) {
     }
 }
 
-private fun LazyListScope.moduleSettings(state: PodsState, onOverlay: () -> Unit, onSystemBluetooth: () -> Unit, navigate: (String) -> Unit) {
+private fun LazyListScope.moduleSettings(
+    state: PodsState, onOverlay: () -> Unit, onSystemBluetooth: () -> Unit, navigate: (String) -> Unit,
+    strings: Strings,
+) {
     SettingsCatalog.moduleSections.forEach { section ->
         val visible = section.items.filter { it != "islandPreview" || state.nativePopup }
-        miuixGroupedItems(section.key, visible, title = section.title) { key ->
-            val strings = rememberStrings()
+        val title = if (section.key == "appearance") strings(R.string.appearance) else section.title
+        miuixGroupedItems(section.key, visible, title = title) { key ->
             val toggle = SettingsCatalog.popupToggles.firstOrNull { it.key == key }
             if (toggle != null) ToggleRow(toggle.title, "", toggle.checked(state)) { checked ->
                 when (toggle) {
@@ -292,14 +295,14 @@ private fun LazyListScope.moduleSettings(state: PodsState, onOverlay: () -> Unit
                 "style" -> {
                     val style by AppearancePreferences.style.collectAsStateWithLifecycle()
                     val changeStyle = LocalChangeUiStyle.current
-                    WindowDropdownPreference(title = SettingsCatalog.moduleLabel(key),
+                    GlassDropdownPreference(backdrop = LocalMiuixPageBackdrop.current, title = strings(R.string.switch_ui_style),
                         items = UiStyle.entries.map { it.label }, selectedIndex = style.ordinal,
                         onSelectedIndexChange = { index -> if (index != style.ordinal) changeStyle(UiStyle.entries[index]) })
                 }
                 "language" -> {
                     val context = LocalContext.current
                     val language = currentAppLanguage()
-                    WindowDropdownPreference(title = strings(R.string.app_language),
+                    GlassDropdownPreference(backdrop = LocalMiuixPageBackdrop.current, title = strings(R.string.app_language),
                         items = AppLanguage.entries.map { strings(it.labelRes) }, selectedIndex = language.ordinal,
                         onSelectedIndexChange = { setAppLanguage(context, AppLanguage.entries[it]) })
                 }
@@ -322,7 +325,8 @@ private fun LazyListScope.moduleSettings(state: PodsState, onOverlay: () -> Unit
                     RowItem(if (logExport.busy) "正在导出日志…" else SettingsCatalog.moduleLabel(key), logExport.status,
                         enabled = !logExport.busy, action = logExport.export)
                 }
-                "connection", "diagnostics", "about" -> RowItem(SettingsCatalog.moduleLabel(key)) { navigate(key) }
+                "about" -> RowItem(strings(R.string.about_hyperpods)) { navigate(key) }
+                "connection", "diagnostics" -> RowItem(SettingsCatalog.moduleLabel(key)) { navigate(key) }
             }
         }
     }
@@ -359,13 +363,6 @@ private fun LazyListScope.connectionNeeded(state: PodsState, navigate: (String) 
     miuixGroupedItems("connectionNeeded", listOf("connection")) {
         RowItem(if (state.connected) "连接设置" else "连接 AirPods") { navigate("connection") }
     }
-}
-
-private fun LazyListScope.aboutSettings(state: PodsState, navigate: (String) -> Unit) {
-    val information = listOf("名称" to state.displayName, "型号" to state.model.ifBlank { "—" },
-        "固件版本" to state.firmware.ifBlank { "—" }, "HyperPods-X" to BuildConfig.VERSION_NAME)
-    miuixGroupedItems("information", information, itemKey = { it.first }) { (title, value) -> InfoRow(title, value) }
-    miuixGroupedItems("licenses", listOf("licenses")) { RowItem("开源许可") { navigate("licenses") } }
 }
 
 private fun LazyListScope.licenseSettings() {

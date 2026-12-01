@@ -11,23 +11,16 @@ rules do not apply here.
 - Keep routes, section order, capability filtering and labels in `SettingsCatalog`.
   Both themes render that catalog; the Miuix renderer owns no device settings.
   Preserve the iOS component tree, materials and typography when updating shared data.
-- Use Miuix 0.9.4 components and semantic theme colors. Preferences use
-  `ArrowPreference`, `SwitchPreference`, `WindowDropdownPreference` and
-  `BasicComponent`. Use library buttons, radio rows, sliders and text fields.
-  Avoid hand-drawn arrows, switches, battery shells and generic Material controls.
-  Inline trailing values match the closed `WindowDropdownPreference` trigger:
-  `body2.fontSize`, `onSurfaceVariantActions` (disabled: `disabledOnSecondaryVariant`)
-  and end alignment, with the library's default text weight and line height.
-- Each screen uses `Scaffold`, a scroll-aware `TopAppBar` and `LazyColumn` with
-  `scrollEndHaptic`, `overScrollVertical` and the top bar's nested scroll connection.
-  Use `SmallTopAppBar` on wide or short windows. Large titles use the library's
-  default foreground color, never a custom blue hero title.
-- A page owns its blur backdrop. Record scrolling content once and use it for the
-  top `BlurredBar`. Keep the fallback opaque and respect system dark mode.
-- Keep list nodes full width. Center content using list horizontal padding on wide
-  windows; include horizontal cutout/navigation insets. Use 12dp card side/bottom
-  margins. A first card gets a 12dp top spacer; `SmallTitle` already supplies its
-  own top spacing. Finish with a 24dp spacer plus navigation-bar padding.
+- Follow the [miuix demo](https://github.com/compose-miuix-ui/miuix/tree/593e74a4aecad2ab64754a2be5507d7f0426b193/example/shared)
+  for HyperOS 4 controls and semantic theme colors. Use native arrow, switch and
+  radio preferences. Use `GlassDropdownPreference` for appearance and language,
+  `GlassTextField` for renaming, and `GlassDialog` for action errors.
+- Each page owns its `GlassTopAppBar`, list state and blur backdrop. The large
+  title collapses with the list on phones. Wide and short windows use a compact
+  bar. Use the same app bar scroll behavior for overscroll and the scrollbar.
+- Center lists within an 800dp column on wide screens and respect system insets.
+  Use 12dp side margins and 6dp between cards. The first card has 12dp of top
+  spacing. A leading section title supplies its own spacing.
 - Multirow groups use individually keyed lazy card segments. First/last segments
   use clipped 16dp squircle corners, middle rows use a plain fill. Native preference
   content owns row padding. Static explanatory cards may remain a single item.
@@ -36,8 +29,7 @@ rules do not apply here.
   to pure fills. Native controls already supply their own shapes and feedback.
 - Prefer Miuix icons. The native AirPods selector uses the installed Settings
   plugin's day/night circles and selection rings with the same inner mode artwork
-  as the iOS theme. Battery glyphs use the HyperOS Symbols font
-  subset. These renderer-specific resources must not replace iOS resources.
+  as the iOS theme. Battery levels and charging states use the miuix `BatteryNew` symbols. These renderer-specific resources must not replace iOS resources.
 - Read confirmed values from `PodsState`, write through `PodsService` or
   `DeviceRepository`, and retain existing capability and pending checks. App-side
   ear automation and the earbud firmware sensor setting are different controls.

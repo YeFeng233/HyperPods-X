@@ -27,7 +27,7 @@ HyperPods-X is a system-level AirPods integration module (Android app + LSPosed 
   - **Bluetooth Settings Direct Entry**: Tapping the detail arrow next to your AirPods in System Bluetooth Settings opens the HyperPods-X configuration screen directly.
   - **Device Hub Card**: Control Center's headset card supports battery monitoring, four-mode noise control switching, and Spatial Audio toggles.
 - **Dual UI Styles**
-  - Ships with both **miuix** (native HyperOS) and **iOS** (Glasmio glassmorphism) themes. Switch anytime in **More Settings → Appearance** with shared configuration and calibration data.
+  - Ships with both **miuix** (HyperOS 4) and **iOS** (Glasmio glassmorphism) themes. Switch anytime in **More Settings → Appearance** with shared configuration and calibration data.
 - **Noise Control & Gesture Customization**
   - **Noise Control Modes**: Off, Transparency, Noise Cancellation, and continuous Adaptive Noise Control level adjustment (0–100).
   - **Gestures & Tones**: Customize press speed, press-and-hold duration, stem swipe volume, tone volume, single-earbud ANC, and sleep auto-pause.
@@ -88,13 +88,15 @@ If you encounter connection or popup issues, generate a diagnostic bundle (ZIP) 
 ### Prerequisites
 
 - Git, Python 3.11+, JDK 21
-- Android SDK Platform 37.0, Build Tools 37.0.0
+- Android SDK Platforms 37.0, 37.1 and 37.2, Build Tools 37.0.0
 - NDK 27.1.12297006, CMake 3.22.1 (required by Glasmio native rendering)
+
+The miuix snapshot is hosted on GitHub Packages. Set `gpr.user` and `gpr.key` (a classic personal access token with `read:packages`) in your user-level `~/.gradle/gradle.properties`.
 
 ### Build Steps
 
 1. Configure `sdk.dir` in `local.properties`.
-2. Fetch Glasmio sources and SF Pro font dependencies:
+2. The build uses the sibling `../Glasmio` checkout. Run the following command to clone Glasmio’s default branch if the directory is missing and prepare the SF Pro fonts:
    ```bash
    python scripts/prepare-ui.py --fonts
    ```

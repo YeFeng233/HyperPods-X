@@ -1,5 +1,6 @@
 package com.hyper.podsrx.ui
 
+import androidx.annotation.StringRes
 import com.hyper.podsrx.R
 import com.hyper.podsrx.device.ControlSpec
 import com.hyper.podsrx.device.Controls
@@ -7,23 +8,23 @@ import com.hyper.podsrx.device.PodsState
 import com.hyper.podsrx.i18n.Strings
 
 /** Routes and data shared by the two renderers; no layout or material belongs here. */
-internal enum class SettingsPage(val route: String, val title: String?, val parent: SettingsPage?) {
+internal enum class SettingsPage(val route: String, @param:StringRes val titleRes: Int?, val parent: SettingsPage?) {
     DEVICE("device", null, null),
     NAME("name", null, DEVICE),
-    AUDIO("audio", "音频与路径", DEVICE),
-    CONTROLS("controls", "控制与手势", DEVICE),
-    ACCESSIBILITY("accessibility", "无障碍", DEVICE),
-    SPATIAL("spatial", "空间音频", AUDIO),
-    EQUALIZER("equalizer", "均衡器", AUDIO),
-    BATTERY("battery", "电池", DEVICE),
-    MODULE("module", "更多设置", DEVICE),
-    CONNECTION("connection", "连接设置", MODULE),
-    DIAGNOSTICS("diagnostics", "连接诊断", MODULE),
-    ABOUT("about", "关于", MODULE),
-    LICENSES("licenses", "开源许可", ABOUT),
-    LANGUAGE("language", "应用语言", MODULE),
-    CALL_MUTE("call/mute", "静音与取消静音", CONTROLS),
-    CALL_END("call/end", "结束通话", CONTROLS),
+    AUDIO("audio", R.string.audio_and_routing, DEVICE),
+    CONTROLS("controls", R.string.controls_and_gestures, DEVICE),
+    ACCESSIBILITY("accessibility", R.string.accessibility, DEVICE),
+    SPATIAL("spatial", R.string.spatial_audio, AUDIO),
+    EQUALIZER("equalizer", R.string.equalizer, AUDIO),
+    BATTERY("battery", R.string.battery, DEVICE),
+    MODULE("module", R.string.more_settings, DEVICE),
+    CONNECTION("connection", R.string.connection_settings, MODULE),
+    DIAGNOSTICS("diagnostics", R.string.connection_diagnostics, MODULE),
+    ABOUT("about", R.string.about, MODULE),
+    LICENSES("licenses", R.string.open_source_licenses, ABOUT),
+    LANGUAGE("language", R.string.app_language, MODULE),
+    CALL_MUTE("call/mute", R.string.mute_unmute, CONTROLS),
+    CALL_END("call/end", R.string.end_call, CONTROLS),
 }
 
 internal data class SettingsControlGroup(
@@ -78,7 +79,7 @@ internal object SettingsCatalog {
         val name = route.substringBefore('#')
         return if (name.startsWith("control/")) {
             strings(Controls.all.firstOrNull { it.id == name.substringAfter('/').toIntOrNull() }?.titleRes ?: R.string.settings)
-        } else page(name)?.title ?: state.displayName
+        } else page(name)?.titleRes?.let { strings(it) } ?: state.displayName
     }
 
     fun parentRoute(route: String): String? {
