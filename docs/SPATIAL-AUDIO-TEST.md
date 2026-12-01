@@ -22,8 +22,17 @@ HyperPods-X v0.6.0 的动态头部追踪已在真机上确认正常生效。其�
 
 日志标签为 `HyperPods-Audio`，可用 `aeld_encoder_init`、`dolby_started`、`first_frame` 和 `stats` 确认音频链路。App 诊断显示当前编码、渲染状态和姿态状态。
 
+## 蓝牙栈兼容性
+
+蓝牙 APEX 按 `libbluetooth_jni.so` 的 GNU Build ID 匹配。以下版本共用同一套 A2DP 私有 ABI 适配：
+
+| 机型 | HyperOS 版本 | GNU Build ID |
+| --- | --- | --- |
+| 小米 17 Pro Max | `OS4.0.8.0.XPBCNXM` | `d490075ee85a305647d1f6acf70d7e40` |
+| 小米 15 Pro | `OS4.0.4.0.XOBCNXM` | `a0f18600b1e888b9c2ac982ffe119d42` |
+
 ## 已知限制
 
-- 当前 native 适配针对上述目标 ROM 的蓝牙 APEX ABI。其他版本的 `libbluetooth_jni.so` 使用系统默认编码路径，等待验证后再扩展。
+- 小米 15 Pro 已静态核对 A2DP 对象布局、虚表、编码器回调和 FDK AAC 符号，仍待真机协商与播放验收。未匹配的 Build ID 继续使用系统默认编码路径。
 - Dolby 接收的是蓝牙编码前的双声道 PCM。原始多声道音轨已在上游混音，通话与 LE Audio 使用各自的系统路径。
 - 头部追踪需要 AirPods 提供姿态数据及有效的三轴校准。试听可核对转头方向、回中和摘耳后的清理行为。
