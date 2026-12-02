@@ -1,12 +1,8 @@
 # HyperPods-X Miuix UI guidelines
 
-Read this file before changing the Miuix settings renderer. The source is
-[Mishka's UI guidelines](https://github.com/YuKongA/Mishka/blob/bbd7960527d38c50b330a5e72ff93b605d1df644/docs/ui-guidelines.md),
-retrieved on 2026-10-30. An unchanged copy is in
-[reference/mishka-ui-guidelines.md](reference/mishka-ui-guidelines.md).
-The rules below adapt its reusable UI conventions to this single-activity,
-physical-device settings app. Mishka's proxy, subscription, traffic and tab-rail
-rules do not apply here.
+Read this file before changing the Miuix settings renderer. These guidelines
+adapt [Mishka's UI guidelines](https://github.com/YuKongA/Mishka/blob/bbd7960527d38c50b330a5e72ff93b605d1df644/docs/ui-guidelines.md)
+for the HyperPods-X settings interface.
 
 - Keep routes, section order, capability filtering and labels in `SettingsCatalog`.
   Both themes render that catalog; the Miuix renderer owns no device settings.

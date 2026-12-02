@@ -13,7 +13,7 @@ HyperPods-X is a system-level AirPods integration module (Android app + LSPosed 
 - **Hook Architecture**: libxposed API 102, backed by a persistent Xiaomi Bluetooth Host Hub
 - **Current version** [1.0.0](docs/releases/v1.0.0.md) (`com.hyper.podsrx`)
 
-> **0.5.0 Architecture Note**: Starting with 0.5.0, BLE scanning, lid open/close detection, and native popup scheduling run inside the Xiaomi Bluetooth Host Hub for faster popup latency and lower background power usage. If you maintain a fork, refer to the [v0.5.0 Release Notes](docs/releases/v0.5.0.md) and [Host Hub Migration Plan](docs/archive/HOST-HUB-MIGRATION-PLAN.md).
+> **0.5.0 Architecture Note**: Starting with 0.5.0, BLE scanning, lid open/close detection, and native popup scheduling run inside the Xiaomi Bluetooth Host Hub for faster popup latency and lower background power usage. If you maintain a fork, refer to the [v0.5.0 Release Notes](docs/releases/v0.5.0.md) and [Host Hub Migration Plan](https://github.com/YeFeng233/HyperPods-X/blob/v0.5.1/docs/archive/HOST-HUB-MIGRATION-PLAN.md).
 
 ---
 

@@ -13,7 +13,7 @@ HyperPods-X 是面向小米 HyperOS 的 AirPods 系统级集成模块（Android 
 - **注入架构**：libxposed API 102，基于小米蓝牙宿主状态中心（Hub）持久化架构
 - **当前版本**：[1.0.0](docs/releases/v1.0.0.md)（包名 `com.hyper.podsrx`）
 
-> **0.5.0 架构说明**：0.5.0 起将 BLE 扫描、开合盖检测与原生弹窗调度迁入小米蓝牙宿主状态中心（Hub），以提升开盖响应速度并降低后台功耗。维护 fork 分支请参考 [0.5.0 发布说明](docs/releases/v0.5.0.md) 与 [状态中心迁移记录](docs/archive/HOST-HUB-MIGRATION-PLAN.md)。
+> **0.5.0 架构说明**：0.5.0 起将 BLE 扫描、开合盖检测与原生弹窗调度迁入小米蓝牙宿主状态中心（Hub），以提升开盖响应速度并降低后台功耗。维护 fork 分支请参考 [0.5.0 发布说明](docs/releases/v0.5.0.md) 与 [状态中心迁移记录](https://github.com/YeFeng233/HyperPods-X/blob/v0.5.1/docs/archive/HOST-HUB-MIGRATION-PLAN.md)。
 
 ---
 

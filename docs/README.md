@@ -10,7 +10,6 @@
 | --- | --- | --- |
 | `docs/` 根目录 | 长期有效的**功能技术方案**、**系统接入说明**与**测试记录** | 内容随代码演进实时更新 |
 | `docs/plans/` | 正在推进中的**开发计划与重构方案** | 明确标记目标版本与当前进展 |
-| `docs/archive/` | 已完成或被新方案替代的**历史规划与可行性分析** | 归档保留，仅在文首注明完成状态与去向，正文不再变更 |
 | `docs/releases/` | 各版本**发布说明（Release Notes）** | 文件名严格与 Git Tag 对应（如 `v0.5.0.md`），供 CI 流水线直接提取 |
 
 > **路径约束**：`ARTWORK-SOURCES.md` 与 `UI-STYLES.md` 被项目内多处配置（`THIRD_PARTY.md`、应用内置许可资源、`settings.gradle.kts`）直接引用，请勿移动或重命名。
@@ -43,15 +42,12 @@
 
 ---
 
-## 开发计划与历史归档
+## 开发计划
 
-- **进行中的计划**：
-  - [plans/ENGINEERING-PLAN.md](plans/ENGINEERING-PLAN.md)：工程规范化、代码结构优化与 AACP 迁移
-  - [plans/CONVERSATION-AWARENESS-PLAN.md](plans/CONVERSATION-AWARENESS-PLAN.md)：对话感知独立音轨调节与复杂场景优化
-- **历史归档**：
-  - [archive/HOST-HUB-MIGRATION-PLAN.md](archive/HOST-HUB-MIGRATION-PLAN.md)：蓝牙宿主状态中心迁移方案（0.5.0 已完成）
-  - [archive/SPATIAL-AUDIO-FEASIBILITY.md](archive/SPATIAL-AUDIO-FEASIBILITY.md)：早期空间音频可行性调研
-  - [archive/HyperPods-X-Development-Proposal-v0.1.md](archive/HyperPods-X-Development-Proposal-v0.1.md)：项目初期立项方案（2026-10-22）
+- [工程规范化计划](plans/ENGINEERING-PLAN.md)涵盖 CI、代码结构与 AACP 迁移。
+- [对话感知适配计划](plans/CONVERSATION-AWARENESS-PLAN.md)记录独立音轨调节和复杂场景的验证进度。
+
+早期立项、状态中心迁移和空间音频调研见 [v0.5.1 文档归档](https://github.com/YeFeng233/HyperPods-X/tree/v0.5.1/docs/archive)。
 
 ---
 
