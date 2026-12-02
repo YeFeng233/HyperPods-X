@@ -530,6 +530,8 @@
     <string name="model_name">"Model Name"</string>
     <string name="model_number">"Model Number"</string>
     <string name="version">"Version"</string>
+    <string name="no_app_to_open_link">"No app can open this link."</string>
+    <string name="view_source">"View Source"</string>
     <string name="about_hyperpods">"About HyperPods-X"</string>
     <string name="action_failed">"Could Not Complete Action"</string>
     <string name="ok">"OK"</string>

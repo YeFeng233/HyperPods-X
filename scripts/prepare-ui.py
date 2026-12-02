@@ -1,4 +1,4 @@
-"""Prepare the pinned Glasmio source and optional host-owned SF Pro build inputs."""
+"""Prepare the sibling Glasmio checkout and optional host-owned SF Pro build inputs."""
 from pathlib import Path
 import argparse
 import hashlib
@@ -6,7 +6,6 @@ import subprocess
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
-GLASMIO_COMMIT = "032a88914a582bdcd270b13af7f8566ac9070b01"
 FONT_TAG = "v27.0.1789118100"
 FONTS = {
     "SF-Pro.ttf": "7270e1593be7b88597d8ab302e4d156a33084c85b8161e042ff6510cdaf10e10",
@@ -23,17 +22,24 @@ def sha256(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def prepare(with_fonts):
-    library = ROOT / ".reference/Glasmio"
-    if not library.exists():
-        library.parent.mkdir(parents=True, exist_ok=True)
-        git("clone", "--no-checkout", "https://github.com/NEORUAA/Glasmio.git", library)
-        git("-C", library, "checkout", "--detach", GLASMIO_COMMIT)
-    if git("-C", library, "rev-parse", "HEAD") != GLASMIO_COMMIT:
-        raise SystemExit("Existing Glasmio checkout has a different revision; preserve or move it before preparing the pinned version.")
-    print("Glasmio " + GLASMIO_COMMIT)
-    properties = ROOT / "local.properties"
-    text = properties.read_text(encoding="utf-8") if properties.exists() else ""
+def source_directory(override, properties):
+    if override:
+        return (ROOT / override).resolve()
+    for line in reversed(properties.splitlines()):
+        key, separator, value = line.partition("=")
+        if separator and key.strip() == "glasmio.sourceDir":
+            path = value.strip().replace(r"\:", ":").replace("\\\\", "\\")
+            return (ROOT / path).resolve()
+    return ROOT.parent / "Glasmio"
+
+
+def prepare(library, with_fonts, properties, text):
+    if not library.exists() and library == ROOT.parent / "Glasmio":
+        git("clone", "--depth", "1", "https://github.com/NEORUAA/Glasmio.git", library)
+    if not (library / "settings.gradle.kts").is_file():
+        raise SystemExit(f"Glasmio source is missing at {library}. Select an existing checkout with --source-dir.")
+    revision = git("-C", library, "rev-parse", "HEAD") if (library / ".git").exists() else "source tree"
+    print(f"Glasmio {revision} ({library})")
     sdk = next((line for line in text.splitlines() if line.startswith("sdk.dir=")), None)
     library_properties = library / "local.properties"
     if sdk and not library_properties.exists():
@@ -53,13 +59,24 @@ def prepare(with_fonts):
             if sha256(output) != expected:
                 raise SystemExit("Existing font differs from the pinned SFWindows version: " + name)
             print("Verified " + name)
+        original = text
         for key, name in [("glasmio.symbolFont", "SF-Pro.ttf"), ("glasmio.italicFont", "SF-Pro-Italic.ttf")]:
             if not any(line.startswith(key + "=") for line in text.splitlines()):
                 text = text.rstrip() + "\n" + key + "=" + (destination / name).as_posix() + "\n"
-        properties.write_text(text, encoding="utf-8")
+        if text != original:
+            properties.write_text(text, encoding="utf-8")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fonts", action="store_true", help="Download and verify the user-selected SFWindows fonts as local APK inputs.")
-    prepare(parser.parse_args().fonts)
+    parser.add_argument("--source-dir", help="Use this existing checkout instead of the configured Glasmio source.")
+    parser.add_argument("--print-source-dir", action="store_true", help="Print the selected directory without preparing it.")
+    args = parser.parse_args()
+    properties = ROOT / "local.properties"
+    text = properties.read_text(encoding="utf-8") if properties.exists() else ""
+    library = source_directory(args.source_dir, text)
+    if args.print_source_dir:
+        print(library)
+    else:
+        prepare(library, args.fonts, properties, text)

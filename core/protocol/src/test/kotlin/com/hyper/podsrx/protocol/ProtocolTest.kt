@@ -19,6 +19,13 @@ class ProtocolTest {
         assertContentEquals(byteArrayOf(4,0,4,0,9,0,13,2,0,0,0), Aacp.control(13, listOf(2)))
         assertFailsWith<IllegalArgumentException> { Aacp.control(13, listOf(300)) }
     }
+    @Test fun settingsRequestNegotiatesBeforeSubscribing() {
+        val request = Aacp.settingsRequest()
+        assertEquals(3, request.size)
+        assertContentEquals(byteArrayOf(0,0,4,0,1,0,3,0,0,0,0,0,0,0,0,0), request[0])
+        assertContentEquals(Aacp.features(), request[1])
+        assertContentEquals(Aacp.notifications(), request[2])
+    }
     @Test fun fragmentedAndConcatenatedControlPacketsArePreserved() {
         val a = Aacp.control(13,listOf(2)); val b = Aacp.control(10,listOf(1))
         val f = AacpFramer()

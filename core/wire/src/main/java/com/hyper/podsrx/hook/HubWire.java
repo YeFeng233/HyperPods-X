@@ -30,6 +30,7 @@ public final class HubWire {
     /** Other hosts pull the snapshot through the ROM's headset data provider. */
     public static final String PROVIDER_URI = "content://com.android.bluetooth.ble.app.headsetdata.provider/AirpodsModel";
     public static final String STATE_METHOD = "hyperpods_state";
+    public static final String SPATIAL_MODE_METHOD = "hyperpods_spatial_mode";
 
     /** HyperOS' protected headset battery broadcast also carries the selected earbud component. */
     public static final String HEADSET_BATTERY = "android.intent.action.BLUETOOTH_HANDSFREE_BATTERY_CHANGED";
@@ -46,7 +47,8 @@ public final class HubWire {
 
     // app -> hub
     public static final int HELLO = 1, PUSH_CONTROL = 2, PUSH_KEYS = 3, REQUEST_POPUP = 4,
-        GET_STATE = 5, GET_DIAGNOSTICS = 6, SET_ALIAS = 7, AACP_ROUTE = 8, WRITE_AACP = 9;
+        GET_STATE = 5, GET_DIAGNOSTICS = 6, SET_ALIAS = 7, AACP_ROUTE = 8, WRITE_AACP = 9,
+        RESTART_AACP = 10;
     /** Only an explicit DIRECT reply permits an app-owned socket. */
     public static final int AACP_WAIT = 0, AACP_DIRECT = 1;
     public static final int MAX_AACP_PACKET = 4096;

@@ -161,4 +161,15 @@ class ControlCommandsTest {
         assertEquals(false, preserved)
         assertFalse(commands.isCurrent(mode))
     }
+
+    @Test fun rejectedOrExpiredReadbackDoesNotPreserveAnUnrelatedDisconnect() {
+        val first = accept(0x0d, listOf(2))
+        commands.prepareReadback(1)
+        commands.cancelReadback(1)
+        assertFalse(commands.disconnected {})
+        assertFalse(commands.isCurrent(first))
+        commands.prepareReadback(2)
+        commands.cancelReadback(1)
+        assertTrue(commands.opened())
+    }
 }

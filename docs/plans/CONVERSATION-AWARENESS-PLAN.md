@@ -32,7 +32,7 @@
 | 媒体联动 | 已有自动入耳检测控制器，没有对话降音控制器 | 需要明确两项功能的执行顺序与恢复责任 |
 | 系统 Hook | `HyperPodsModule.java` 仍精确限定 `OS4.0.4.0.XPBCNXM` | 当前 4.0.5 不满足源码中的适配条件，须先复核系统桥接 |
 
-计划阶段只进行了代码阅读、上游资料查阅和设备只读诊断；试验构建与真机交互已在用户授权后进入实施。历史配置验证见 [联调报告](../TEST-REPORT.md)，原始功能目标见 [开发方案](../archive/HyperPods-X-Development-Proposal-v0.1.md)。
+计划阶段只进行了代码阅读、上游资料查阅和设备只读诊断；试验构建与真机交互已在用户授权后进入实施。历史配置验证见 [联调报告](../TEST-REPORT.md)，原始功能目标见 [开发方案](https://github.com/YeFeng233/HyperPods-X/blob/v0.5.1/docs/archive/HyperPods-X-Development-Proposal-v0.1.md)。
 
 ### 实施阶段记录
 

@@ -61,14 +61,14 @@ class PodsService: Service() {
         override fun onOpened(wasReadback:Boolean) {
             lidHandler.post{connectionCardShown=wasReadback;batteriesReady=false}
             conversation.connected()
-            spatial.refreshNow()
+            spatial.controlOpened(wasReadback)
         }
         override fun onEvent(event:Event,session:Long)=this@PodsService.onEvent(event,session)
         override fun onSpatialPacket(packet:ByteArray)=spatial.packet(packet)
-        override fun onLost() {
+        override fun onLost(forReadback: Boolean) {
             conversation.disconnected()
             earDetection.disconnected()
-            spatial.disconnected()
+            spatial.disconnected(forReadback = forReadback)
         }
         override fun onAccepted(command:ControlCommands.Command) {
             if(command.id==0x28)conversation.requested(command.values.first())
@@ -203,11 +203,7 @@ class PodsService: Service() {
                 control.onControl(event,session)
                 if(event.id==0x28)conversation.configured()
             }
-            is Event.Equalizer -> {
-                val values=listOf(event.state,event.low,event.mid,event.high)
-                DeviceRepository.update{it.copy(equalizer=values)}
-                control.onEqualizer(values)
-            }
+            is Event.Equalizer -> control.onEqualizer(event)
             is Event.CardStatus -> {
                 if(DeviceRepository.state.value.cardStatus!=event.flags)DeviceRepository.log(strings(R.string.earbud_card_status, event.flags.joinToString(",")))
                 DeviceRepository.update{it.copy(cardStatus=event.flags)}
@@ -225,7 +221,7 @@ class PodsService: Service() {
                 DeviceRepository.log(strings(R.string.identity_key_status, if(ready) strings(R.string.ready) else strings(R.string.valid_value_missing)))
             }
             is Event.Wearing -> {
-                if(event.inEarCount==0)spatial.disconnected(lostControl=false)
+                spatial.wearing(event)
                 earDetection.wearing(event,DeviceRepository.state.value.address)
                 conversation.wearing(event)
             }

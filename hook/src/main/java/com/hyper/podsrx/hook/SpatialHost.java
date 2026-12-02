@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothCodecStatus;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
+import android.app.BroadcastOptions;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -61,6 +62,7 @@ final class SpatialHost extends Binder {
     private long sequence = -1;
     private long lastPose;
     private volatile boolean closed;
+    private final Runnable announceChange = this::announceChange;
 
     static SpatialHost install(Context context, SharedPreferences config)
             throws ReflectiveOperationException, PackageManager.NameNotFoundException {
@@ -198,6 +200,11 @@ final class SpatialHost extends Binder {
 
     synchronized void refresh() {
         if (closed || !ReloadLifecycle.isActive()) return;
+        String previousAddress = address;
+        boolean previousRoute = route;
+        boolean previousCodec = codec;
+        boolean previousAvailable = available;
+        boolean previousFixed = fixed;
         String target = config.getBoolean("enabled", false) ? config.getString("address", "") : "";
         if (!BluetoothAdapter.checkBluetoothAddress(target)) target = "";
         if (!address.equals(target)) {
@@ -241,6 +248,8 @@ final class SpatialHost extends Binder {
             } else {
                 BluetoothAudioNative.setEnabled(true);
             }
+            if (!address.equals(previousAddress) || route != previousRoute || codec != previousCodec ||
+                    available != previousAvailable || fixed != previousFixed) scheduleChangeNotice();
         }
     }
 
@@ -287,10 +296,29 @@ final class SpatialHost extends Binder {
         if (!preferences.edit().putBoolean(BluetoothAudioWire.FIXED_PREFERENCE + ":" + address, enabled).commit()) {
             return false;
         }
+        boolean changed = fixed != enabled;
         fixed = enabled;
         stopTracking();
         BluetoothAudioNative.setEnabled(enabled && available);
+        if (changed) scheduleChangeNotice();
         return true;
+    }
+
+    private void scheduleChangeNotice() {
+        main.removeCallbacks(announceChange);
+        main.post(announceChange);
+    }
+
+    private void announceChange() {
+        if (closed || !ReloadLifecycle.isActive()) return;
+        try {
+            BroadcastOptions options = BroadcastOptions.makeBasic();
+            options.setShareIdentityEnabled(true);
+            context.sendBroadcast(new Intent(BluetoothAudioWire.CHANGED).setPackage(SpatialWire.APP),
+                null, options.toBundle());
+        } catch (RuntimeException error) {
+            DiagnosticLog.w(TAG, "Spatial state notice failed", error);
+        }
     }
 
     private void startTracking(IBinder token) throws RemoteException {
@@ -309,7 +337,10 @@ final class SpatialHost extends Binder {
     }
 
     private void stopTracking() {
-        if (client != null) client.unlinkToDeath(death, 0);
+        if (client != null) {
+            client.unlinkToDeath(death, 0);
+            scheduleChangeNotice();
+        }
         client = null;
         death = null;
         main.removeCallbacks(watchdog);

@@ -33,6 +33,8 @@ object Aacp {
     val handshake get() = byteArrayOf(0, 0, 4, 0, 1, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     fun notifications() = header + byteArrayOf(0x0f, 0, -1, -1, -1, -1)
     fun features() = header + byteArrayOf(0x4d, 0, 0xd7.toByte(), 0, 0, 0, 0, 0, 0, 0)
+    /** Negotiate a newly opened direct socket. Some firmware sends its settings only once per L2CAP connection. */
+    fun settingsRequest(): List<ByteArray> = listOf(handshake, features(), notifications())
     fun keyRequest(type: Int): ByteArray { require(type == 1 || type == 4); return header + byteArrayOf(0x30, 0, type.toByte(), 0) }
     fun control(id: Int, values: List<Int>): ByteArray {
         require(id in 0..255 && values.size in 1..4 && values.all { it in 0..255 })

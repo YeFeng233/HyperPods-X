@@ -11,9 +11,9 @@ HyperPods-X is a system-level AirPods integration module (Android app + LSPosed 
 - APKs built from the current source require **Android 16 (API 36)** or later.
 - **Supported Models**: AirPods 5, AirPods Pro 3
 - **Hook Architecture**: libxposed API 102, backed by a persistent Xiaomi Bluetooth Host Hub
-- **Current Version**: 0.5.1-dev (`com.hyper.podsrx`)
+- **Current version** [1.0.0](docs/releases/v1.0.0.md) (`com.hyper.podsrx`)
 
-> **0.5.0 Architecture Note**: Starting with 0.5.0, BLE scanning, lid open/close detection, and native popup scheduling run inside the Xiaomi Bluetooth Host Hub for faster popup latency and lower background power usage. If you maintain a fork, refer to the [v0.5.0 Release Notes](docs/releases/v0.5.0.md) and [Host Hub Migration Plan](docs/archive/HOST-HUB-MIGRATION-PLAN.md).
+> **0.5.0 Architecture Note**: Starting with 0.5.0, BLE scanning, lid open/close detection, and native popup scheduling run inside the Xiaomi Bluetooth Host Hub for faster popup latency and lower background power usage. If you maintain a fork, refer to the [v0.5.0 Release Notes](docs/releases/v0.5.0.md) and [Host Hub Migration Plan](https://github.com/YeFeng233/HyperPods-X/blob/v0.5.1/docs/archive/HOST-HUB-MIGRATION-PLAN.md).
 
 ---
 
@@ -25,9 +25,10 @@ HyperPods-X is a system-level AirPods integration module (Android app + LSPosed 
   - The Host Hub stays resident in the system Bluetooth process, keeping lid detection and native popups functional even after the main app exits.
 - **System-Level Integration**
   - **Bluetooth Settings Direct Entry**: Tapping the detail arrow next to your AirPods in System Bluetooth Settings opens the HyperPods-X configuration screen directly.
+  - **System spatial audio controls** let you toggle fixed spatial audio and head tracking in the native Bluetooth details page for compatible devices. The controls reflect the same state as HyperPods-X.
   - **Device Hub Card**: Control Center's headset card supports battery monitoring, four-mode noise control switching, and Spatial Audio toggles.
 - **Dual UI Styles**
-  - Ships with both **miuix** (native HyperOS) and **iOS** (Glasmio glassmorphism) themes. Switch anytime in **More Settings → Appearance** with shared configuration and calibration data.
+  - Ships with both **miuix** (HyperOS 4) and **iOS** (Glasmio glassmorphism) themes. Switch anytime in **More Settings → Appearance** with shared configuration and calibration data.
 - **Noise Control & Gesture Customization**
   - **Noise Control Modes**: Off, Transparency, Noise Cancellation, and continuous Adaptive Noise Control level adjustment (0–100).
   - **Gestures & Tones**: Customize press speed, press-and-hold duration, stem swipe volume, tone volume, single-earbud ANC, and sleep auto-pause.
@@ -88,13 +89,15 @@ If you encounter connection or popup issues, generate a diagnostic bundle (ZIP) 
 ### Prerequisites
 
 - Git, Python 3.11+, JDK 21
-- Android SDK Platform 37.0, Build Tools 37.0.0
+- Android SDK Platforms 37.0, 37.1 and 37.2, Build Tools 37.0.0
 - NDK 27.1.12297006, CMake 3.22.1 (required by Glasmio native rendering)
+
+The miuix snapshot is hosted on GitHub Packages. Set `gpr.user` and `gpr.key` (a classic personal access token with `read:packages`) in your user-level `~/.gradle/gradle.properties`.
 
 ### Build Steps
 
 1. Configure `sdk.dir` in `local.properties`.
-2. Fetch Glasmio sources and SF Pro font dependencies:
+2. The build uses the sibling `../Glasmio` checkout. Run the following command to clone Glasmio’s default branch if the directory is missing and prepare the SF Pro fonts:
    ```bash
    python scripts/prepare-ui.py --fonts
    ```

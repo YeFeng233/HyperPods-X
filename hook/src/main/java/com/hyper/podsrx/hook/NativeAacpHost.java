@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothSocket;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Handler;
 import android.os.IBinder;
 import com.hyper.podsrx.protocol.Aacp;
 import com.hyper.podsrx.protocol.AacpReports;
@@ -23,11 +24,13 @@ final class NativeAacpHost {
     private final Context context;
     private final Method port;
     private final Method supportsL2cap;
+    private Method disconnectDevice;
+    private Method connectDevice;
     private String address;
     private IBinder subscriber;
     private Link link;
     private long sequence;
-    private boolean closed;
+    private volatile boolean closed;
 
     private static final class Link {
         final BluetoothSocket socket;
@@ -35,6 +38,8 @@ final class NativeAacpHost {
         final AacpReports reports = new AacpReports();
         InputStream source;
         InputStream wrapper;
+        Handler owner;
+        boolean restartQueued;
         boolean confirmed;
 
         Link(BluetoothSocket socket, long id) {
@@ -55,12 +60,19 @@ final class NativeAacpHost {
 
     static NativeAacpHost install(HyperPodsModule module, Context context, String address) throws ReflectiveOperationException {
         NativeAacpHost host = new NativeAacpHost(context, address);
-        module.hook(BluetoothSocket.class.getMethod("getInputStream")).intercept(chain -> {
-            InputStream source = (InputStream) chain.proceed();
-            BluetoothSocket socket = (BluetoothSocket) chain.getThisObject();
-            host.observe(socket, false);
-            return host.wrap(socket, source);
-        });
+        try {
+            host.installAirCoreReader(module, context.getClassLoader());
+            Compatibility.installed("Native AACP readback");
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            Compatibility.failed("Native AACP readback", error);
+            DiagnosticLog.w(TAG, "AirCore reader unavailable; observing socket streams", error);
+            module.hook(BluetoothSocket.class.getMethod("getInputStream")).intercept(chain -> {
+                InputStream source = (InputStream) chain.proceed();
+                BluetoothSocket socket = (BluetoothSocket) chain.getThisObject();
+                host.observe(socket, false);
+                return host.wrap(socket, source);
+            });
+        }
         module.hook(BluetoothSocket.class.getMethod("close")).intercept(chain -> {
             try {
                 return chain.proceed();
@@ -69,6 +81,34 @@ final class NativeAacpHost {
             }
         });
         return host;
+    }
+
+    private void installAirCoreReader(HyperPodsModule module, ClassLoader loader) throws ReflectiveOperationException {
+        Class<?> transport = Class.forName("a2.b", false, loader);
+        disconnectDevice = transport.getDeclaredMethod("c", BluetoothDevice.class);
+        connectDevice = transport.getDeclaredMethod("b", BluetoothDevice.class, int.class);
+        Method dispatch = transport.getDeclaredMethod("f", BluetoothDevice.class, byte[].class);
+        Class<?> info = Class.forName("c2.e", false, loader);
+        Method socketFor = info.getDeclaredMethod("h");
+        Method received = info.getDeclaredMethod("r", BluetoothDevice.class, byte[].class);
+        module.hook(dispatch).intercept(chain -> {
+            synchronized (this) {
+                BluetoothDevice device = (BluetoothDevice) chain.getArg(0);
+                if (link != null && link.owner == null && link.socket.getRemoteDevice().equals(device)) {
+                    link.owner = (Handler) chain.getThisObject();
+                }
+            }
+            return chain.proceed();
+        });
+        // This callback carries the exact SDU and socket, including when the ROM reader predates a module reload.
+        module.hook(received).intercept(chain -> {
+            if (!closed && ReloadLifecycle.isActive()) {
+                BluetoothSocket socket = (BluetoothSocket) socketFor.invoke(chain.getThisObject());
+                byte[] bytes = (byte[]) chain.getArg(1);
+                if (socket != null && bytes != null && bytes.length > 0) received(socket, bytes, 0, bytes.length);
+            }
+            return chain.proceed();
+        });
     }
 
     synchronized void bind(String target) {
@@ -139,6 +179,32 @@ final class NativeAacpHost {
         return true;
     }
 
+    synchronized boolean restart(HubBundles.AacpPacket request) {
+        if (subscriber == null || !hasSocket(request.address()) || link.id != request.session() || link.owner == null) return false;
+        Link expected = link;
+        IBinder client = subscriber;
+        if (expected.restartQueued) return true;
+        expected.restartQueued = expected.owner.post(() -> {
+            synchronized (this) {
+                if (closed || link != expected || subscriber != client || !expected.socket.isConnected()) {
+                    expected.restartQueued = false;
+                    return;
+                }
+            }
+            BluetoothDevice device = expected.socket.getRemoteDevice();
+            try {
+                // Execute both operations on AirCore's transport looper and keep A2DP/HFP on their existing links.
+                disconnectDevice.invoke(expected.owner, device);
+                connectDevice.invoke(expected.owner, device, Aacp.PSM);
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                DiagnosticLog.w(TAG, "AirCore AACP readback failed", error);
+            } finally {
+                synchronized (this) { expected.restartQueued = false; }
+            }
+        });
+        return expected.restartQueued;
+    }
+
     private synchronized void observe(BluetoothSocket socket, boolean connecting) {
         if (link != null && link.socket == socket) return;
         if (closed || !ReloadLifecycle.isActive() || address.isEmpty() || (!connecting && !socket.isConnected())) return;
@@ -155,7 +221,7 @@ final class NativeAacpHost {
 
     private synchronized void received(BluetoothSocket socket, byte[] buffer, int offset, int count) {
         // Also discover a socket whose stream was obtained before a module reload.
-        if (link == null) observe(socket, false);
+        if (link == null || link.socket != socket) observe(socket, false);
         if (link == null || link.socket != socket || count > HubWire.MAX_AACP_PACKET) return;
         List<byte[]> reports = link.reports.feed(Arrays.copyOfRange(buffer, offset, offset + count));
         if (reports.isEmpty()) return;

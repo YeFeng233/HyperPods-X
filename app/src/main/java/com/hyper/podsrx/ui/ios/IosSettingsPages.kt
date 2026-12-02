@@ -283,9 +283,10 @@ private fun EqualizerSettings(state: PodsState) {
     val strings = rememberStrings()
     val confirmed = state.equalizer?.takeIf { it.size >= 4 } ?: return
     val busy = PodsService.EQ_COMMAND in state.pending
+    val enabled = SettingsCatalog.controlEnabled(state, PodsService.EQ_COMMAND)
     var draft by remember(confirmed, busy) { mutableStateOf(confirmed) }
     Section(strings(R.string.equalizer)) {
-        ToggleRow(strings(R.string.custom_equalizer), "", confirmed[0] == 2, state.connected && !busy) {
+        ToggleRow(strings(R.string.custom_equalizer), "", confirmed[0] == 2, enabled) {
             PodsService.setEqualizer(listOf(if (it) 2 else 1) + confirmed.drop(1))
         }
         if (confirmed[0] == 2) Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -293,7 +294,7 @@ private fun EqualizerSettings(state: PodsState) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(label, style = GlasmioTheme.textStyles.body)
                     GlasmioSlider(draft[index + 1].toFloat(), { value -> draft = draft.toMutableList().also { it[index + 1] = value.toInt() } },
-                        enabled = state.connected && !busy, valueRange = 0f..100f,
+                        enabled = enabled, valueRange = 0f..100f,
                         onValueChangeFinished = { PodsService.setEqualizer(draft) })
                 }
             }
@@ -322,7 +323,7 @@ private fun CallControlChoices(state: PodsState, action: String) {
         listOf(strings(R.string.press_once), strings(R.string.press_twice)).forEachIndexed { index, title ->
             val selected = if (index == 0) onePress else !onePress
             GlasmioListRow(title, showTopSeparator = index > 0, showDisclosure = false,
-                enabled = state.connected && 0x24 !in state.pending,
+                enabled = SettingsCatalog.controlEnabled(state, 0x24),
                 onClick = {
                     val endWithOnePress = if (action == "end") index == 0 else index == 1
                     PodsService.setCallControl(endWithOnePress)

@@ -163,9 +163,17 @@ public final class HyperPodsModule extends XposedModule {
             return;
         }
         try {
-            preferences = HubReader.remote();
+            HubReader settingsHub = HubReader.remote();
+            preferences = settingsHub;
             listener = (p, key) -> { if (ReloadLifecycle.isActive()) main.post(this::refreshSummary); };
             preferences.registerOnSharedPreferenceChangeListener(listener);
+            try {
+                BluetoothSettingsSpatialAdapter.install(this, loader, settingsHub);
+                installed("Bluetooth Settings spatial controls");
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                Compatibility.failed("Bluetooth Settings spatial controls", error);
+                moduleLog(Log.WARN, "HyperPods-X", "Bluetooth Settings spatial controls unavailable", error);
+            }
             try {
                 Class<?> devicePreference=Class.forName("com.android.settings.bluetooth.BluetoothDevicePreference",false,loader);
                 Method click=devicePreference.getDeclaredMethod("onClick",View.class);

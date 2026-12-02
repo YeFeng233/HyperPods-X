@@ -2,7 +2,7 @@
 
 版本：v1.1 · 日期：2026-10-29 · 状态：进行中（A1、A3、A5、A8 的 Actions 部分、B1 已提交到 `ci/pr-checks`）
 
-本计划在 [Hub 迁移](../archive/HOST-HUB-MIGRATION-PLAN.md)（阶段 0–7 已完成）之后，统一安排 CI、代码规范、构建配置、代码结构和 AACP 运行时迁移这几条线。CI 部分参照 HyperMusicCover（`zyl6932/HyperMusicCover`）已经跑通的四个工作流。
+本计划在 [Hub 迁移](https://github.com/YeFeng233/HyperPods-X/blob/v0.5.1/docs/archive/HOST-HUB-MIGRATION-PLAN.md)（阶段 0–7 已完成）之后，统一安排 CI、代码规范、构建配置、代码结构和 AACP 运行时迁移这几条线。CI 部分参照 HyperMusicCover（`zyl6932/HyperMusicCover`）已经跑通的四个工作流。
 
 **规则不变：** 本地编译、单测、lint 都要先问用户（Hub 迁移各阶段完成后可以直接跑单测）。推送会触发 GitHub Actions 的改动，推送前也先确认。
 

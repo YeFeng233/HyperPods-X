@@ -5,12 +5,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -22,30 +24,40 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigation3.runtime.NavEntry
-import androidx.navigation3.ui.NavDisplay
 import com.hyper.podsrx.R
 import com.hyper.podsrx.device.*
 import com.hyper.podsrx.hook.HubWire
+import com.hyper.podsrx.i18n.Strings
 import com.hyper.podsrx.i18n.rememberStrings
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Clear
-import top.yukonga.miuix.kmp.theme.ColorSchemeMode
+import top.yukonga.miuix.kmp.icon.symbol.Clear
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.theme.ThemeController
-import top.yukonga.miuix.kmp.window.WindowDialog
+import top.yukonga.miuix.kmp.glass.GlassDialog
+import top.yukonga.miuix.kmp.glass.GlassDialogButton
+import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
+import top.yukonga.miuix.kmp.glass.GlassTextField
+import top.yukonga.miuix.kmp.nav.core.NavBackStack
+import top.yukonga.miuix.kmp.nav.core.NavDisplay
+import top.yukonga.miuix.kmp.nav.core.NavDisplayEffects
+import top.yukonga.miuix.kmp.nav.core.NavKey
+import top.yukonga.miuix.kmp.nav.core.navBackStackOf
+import top.yukonga.miuix.kmp.nav.core.rememberNavSystemCornerRadius
+import top.yukonga.miuix.kmp.nav.gesture.PredictiveBackHandler
+
+private data class MiuixSettingsRoute(val page: String) : NavKey
 
 @Composable
 internal fun MiuixSettingsScreen(
@@ -87,16 +99,22 @@ internal fun MiuixSettingsScreen(
         onDispose { view.keepScreenOn = previous }
     }
     val backStack = rememberSaveable(
-        saver = listSaver<SnapshotStateList<String>, String>(save = { it.toList() }, restore = { it.toMutableStateList() }),
+        saver = listSaver<NavBackStack, String>(
+            save = { stack -> stack.map { (it as MiuixSettingsRoute).page } },
+            restore = { routes -> navBackStackOf(*routes.map(::MiuixSettingsRoute).toTypedArray()) },
+        ),
     ) {
-        mutableStateListOf(SettingsPage.DEVICE.route).apply {
-            SettingsCatalog.initialPage(initialPage)?.takeIf { it != SettingsPage.DEVICE }?.let { add(it.route) }
+        navBackStackOf(MiuixSettingsRoute(SettingsPage.DEVICE.route)).apply {
+            SettingsCatalog.initialPage(initialPage)?.takeIf { it != SettingsPage.DEVICE }?.let { add(MiuixSettingsRoute(it.route)) }
         }
     }
-    var nameValue by rememberSaveable(state.address, stateSaver = TextFieldValue.Saver) {
-        mutableStateOf(TextFieldValue(state.displayName, selection = TextRange(state.displayName.length)))
+    val nameValue = rememberSaveable(state.address, saver = TextFieldState.Saver) {
+        TextFieldState(initialText = state.displayName, initialSelection = TextRange(state.displayName.length))
     }
     var nameError by rememberSaveable(state.address) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(nameValue) {
+        snapshotFlow { nameValue.text.toString() }.drop(1).collect { nameError = null }
+    }
     var savingName by remember { mutableStateOf(false) }
     val nameScope = rememberCoroutineScope()
     var actionError by remember { mutableStateOf<String?>(null) }
@@ -110,12 +128,13 @@ internal fun MiuixSettingsScreen(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val navigate: (String) -> Unit = { destination ->
-        if (backStack.lastOrNull() != destination) {
+        val route = MiuixSettingsRoute(destination)
+        if (backStack.lastOrNull() != route) {
             if (destination == SettingsPage.NAME.route) {
-                nameValue = TextFieldValue(state.displayName, selection = TextRange(state.displayName.length))
+                nameValue.setTextAndPlaceCursorAtEnd(state.displayName)
                 nameError = null
             }
-            backStack.add(destination)
+            backStack.add(route)
         }
     }
     val leavePage: () -> Unit = {
@@ -125,7 +144,7 @@ internal fun MiuixSettingsScreen(
     }
     fun saveName(fromBack: Boolean) {
         if (savingName) return
-        val cleaned = nameValue.text.trim()
+        val cleaned = nameValue.text.toString().trim()
         when {
             cleaned.isEmpty() -> if (fromBack) leavePage() else nameError = R.string.enter_name
             cleaned.length > HubWire.MAX_ALIAS_LENGTH -> if (fromBack) leavePage() else nameError = R.string.name_length_limit
@@ -144,62 +163,99 @@ internal fun MiuixSettingsScreen(
         }
     }
     val back: () -> Unit = {
-        if (backStack.lastOrNull() == SettingsPage.NAME.route && nameError == null) saveName(true)
+        if (backStack.lastOrNull() == MiuixSettingsRoute(SettingsPage.NAME.route) && nameError == null) saveName(true)
         else if (!savingName) leavePage()
     }
     val finishName: () -> Unit = { saveName(false) }
     BackHandler(enabled = backStack.size == 1, onBack = back)
-    val theme = remember { ThemeController(ColorSchemeMode.System) }
-    MiuixTheme(controller = theme) {
-        MiuixListeningIntentHost(displayState) {
-            NavDisplay(
-                backStack = backStack,
-                modifier = Modifier.fillMaxSize(),
-                onBack = back,
-                entryProvider = { page ->
-                    NavEntry(key = page, contentKey = page) {
-                        val entryState = currentDisplayState.value
-                        LaunchedEffect(page) {
-                            if (page == SettingsPage.SPATIAL.route) PodsService.spatialRefresh()
-                        }
-                        DisposableEffect(page) {
-                            onDispose { if (page == SettingsPage.SPATIAL.route) PodsService.spatialCancelCalibration() }
-                        }
-                        MiuixPageScaffold(
-                            title = SettingsCatalog.title(page, entryState, strings),
-                            onBack = back,
-                            onMore = if (page == SettingsPage.DEVICE.route) ({ navigate(SettingsPage.MODULE.route) }) else null,
-                            startsWithHeading = when (page) {
-                                "controls" -> SettingsCatalog.gesturePresenceIds.any { it in entryState.controls }
-                                "accessibility" -> SettingsCatalog.accessibilityPresenceIds.any { it in entryState.controls }
-                                else -> page in setOf("spatial", "equalizer", "battery", "module", "diagnostics", "licenses")
-                            },
+    val cornerRadius = rememberNavSystemCornerRadius()
+    val pageSurface = MiuixTheme.colorScheme.surface
+    val effects = remember(cornerRadius, pageSurface) {
+        NavDisplayEffects(cornerClipRadius = cornerRadius, dimAmount = 0.5f, backdropColor = pageSurface)
+    }
+    MiuixListeningIntentHost(displayState) {
+        NavDisplay(
+            backStack = backStack,
+            modifier = Modifier.fillMaxSize(),
+            onBack = back,
+            effects = effects,
+        ) {
+            entry<MiuixSettingsRoute>(contentKey = { it.page }) { route ->
+                val page = route.page
+                val entryState = currentDisplayState.value
+                if (page == SettingsPage.NAME.route) {
+                    // NavDisplay commits its preview by popping synchronously. A device rename can
+                    // fail, so keep the editor in place until the command has succeeded.
+                    val draftChanged = nameValue.text.toString().trim() != entryState.displayName
+                    PredictiveBackHandler(
+                        enabled = backStack.lastOrNull() == route && (savingName || (draftChanged && nameError == null)),
+                        onProgress = { events -> events.collect {} },
+                        onCommit = back,
+                        onCancel = {},
+                    )
+                }
+                LaunchedEffect(page) {
+                    if (page == SettingsPage.SPATIAL.route) PodsService.spatialRefresh()
+                }
+                DisposableEffect(page) {
+                    onDispose { if (page == SettingsPage.SPATIAL.route) PodsService.spatialCancelCalibration() }
+                }
+                val overlay: @Composable () -> Unit = {
+                    if (backStack.lastOrNull() == route) {
+                        GlassDialog(
+                            show = actionError != null,
+                            backdrop = LocalMiuixPageBackdrop.current,
+                            title = strings(R.string.action_failed),
+                            summary = actionError,
+                            onDismissRequest = { actionError = null },
                         ) {
-                            when (page) {
-                                SettingsPage.DEVICE.route -> miuixDevicePage(entryState, volume,
-                                    volumeController::setFraction, volumeController::refresh, onConnect, navigate)
-                                SettingsPage.NAME.route -> miuixItem("name.editor") {
-                                    MiuixNameEditor(nameValue, { nameValue = it; nameError = null },
-                                        nameError?.let { strings(it) }, savingName, finishName)
-                                    if (nameError == R.string.rename_failed_retry && !savingName) {
-                                        TextButton(strings(R.string.system_bluetooth_settings), { onSystemBluetooth(); leavePage() },
-                                            Modifier.fillMaxWidth())
-                                    }
-                                }
-                                else -> miuixSettingsPageContent(page, entryState, onConnect, onOverlay, onSystemBluetooth, navigate, strings)
-                            }
-                            if (page in setOf("module", "connection", "diagnostics")) {
-                                miuixFootnote("page.message", entryState.message)
-                            }
+                            GlassDialogButton(
+                                onClick = { actionError = null }, role = GlassDialogButtonRole.Primary,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(strings(R.string.ok), style = MiuixTheme.textStyles.button) }
                         }
                     }
-                },
-            )
-        }
-        WindowDialog(show = actionError != null, title = "未能完成操作", summary = actionError,
-            onDismissRequest = { actionError = null }) {
-            TextButton("好", { actionError = null }, Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.textButtonColorsPrimary())
+                }
+                if (page == SettingsPage.ABOUT.route) {
+                    MiuixAboutPage(
+                        state = entryState,
+                        onBack = back,
+                        onLicenses = { navigate(SettingsPage.LICENSES.route) },
+                        onLinkError = { actionError = it },
+                        overlay = overlay,
+                    )
+                    return@entry
+                }
+                MiuixPageScaffold(
+                    title = SettingsCatalog.title(page, entryState, strings),
+                    onBack = back,
+                    onMore = if (page == SettingsPage.DEVICE.route) ({ navigate(SettingsPage.MODULE.route) }) else null,
+                    overlay = overlay,
+                    startsWithHeading = when (page) {
+                        "controls" -> SettingsCatalog.gesturePresenceIds.any { it in entryState.controls }
+                        "accessibility" -> SettingsCatalog.accessibilityPresenceIds.any { it in entryState.controls }
+                        else -> page in setOf("spatial", "equalizer", "battery", "module", "diagnostics", "licenses")
+                    },
+                ) {
+                    when (page) {
+                        SettingsPage.DEVICE.route -> miuixDevicePage(entryState, volume,
+                            volumeController::setFraction, volumeController::refresh, onConnect, navigate, strings)
+                        SettingsPage.NAME.route -> miuixItem("name.editor") {
+                            Column {
+                                MiuixNameEditor(nameValue, nameError?.let { strings(it) }, savingName, finishName)
+                                if (nameError == R.string.rename_failed_retry && !savingName) {
+                                    TextButton(strings(R.string.system_bluetooth_settings), { onSystemBluetooth(); leavePage() },
+                                        Modifier.fillMaxWidth())
+                                }
+                            }
+                        }
+                        else -> miuixSettingsPageContent(page, entryState, onConnect, onOverlay, onSystemBluetooth, navigate, strings)
+                    }
+                    if (page in setOf("module", "connection", "diagnostics")) {
+                        miuixFootnote("page.message", entryState.message)
+                    }
+                }
+            }
         }
     }
 }
@@ -211,6 +267,7 @@ private fun LazyListScope.miuixDevicePage(
     onVolumeFinished: () -> Unit,
     onConnect: () -> Unit,
     navigate: (String) -> Unit,
+    strings: Strings,
 ) {
     miuixItem("device.product") {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -220,7 +277,7 @@ private fun LazyListScope.miuixDevicePage(
     }
     miuixItem("device.batteries") { MiuixBatteryCard(state) }
     miuixGroupedItems("device.name", listOf(Unit)) {
-        RowItem("名称", value = state.displayName,
+        RowItem(strings(R.string.name), value = state.displayName,
             enabled = state.address.isNotBlank() && DeviceRepository.permissionsGranted()) { navigate(SettingsPage.NAME.route) }
     }
     miuixHeader("device.listening.title", "聆听模式")
@@ -238,10 +295,10 @@ private fun LazyListScope.miuixDevicePage(
         }
     }
     miuixGroupedItems("device.features", SettingsCatalog.rootFeatureLinks, itemKey = { it.page.route }) { link ->
-        RowItem(link.title) { navigate(link.page.route) }
+        RowItem(SettingsCatalog.title(link.page.route, state, strings)) { navigate(link.page.route) }
     }
     miuixGroupedItems("device.battery", listOf(SettingsCatalog.batteryLink), itemKey = { it.page.route }) { link ->
-        RowItem(link.title) { navigate(link.page.route) }
+        RowItem(SettingsCatalog.title(link.page.route, state, strings)) { navigate(link.page.route) }
     }
     if (!state.running) miuixGroupedItems("device.connection", listOf(Unit)) {
         RowItem("连接 AirPods") { navigate(SettingsPage.CONNECTION.route); onConnect() }
@@ -254,7 +311,9 @@ private fun LazyListScope.miuixDevicePage(
         }
     }
     miuixGroupedItems("device.settings", SettingsCatalog.rootSettingsLinks, itemKey = { it.page.route }) { link ->
-        RowItem(link.title) { navigate(link.page.route) }
+        val title = if (link.page == SettingsPage.ABOUT) strings(R.string.about_hyperpods)
+            else SettingsCatalog.title(link.page.route, state, strings)
+        RowItem(title) { navigate(link.page.route) }
     }
 }
 
@@ -288,24 +347,24 @@ private fun MiuixBatteryCard(state: PodsState) {
 
 @Composable
 private fun MiuixNameEditor(
-    value: TextFieldValue,
-    onValueChange: (TextFieldValue) -> Unit,
+    value: TextFieldState,
     error: String?,
     saving: Boolean,
     onDone: () -> Unit,
 ) {
+    val strings = rememberStrings()
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     Column {
-        TextField(value, onValueChange, modifier = Modifier.fillMaxWidth().focusRequester(focus),
-            label = "名称", singleLine = true, enabled = !saving,
+        GlassTextField(state = value, modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            label = strings(R.string.name), lineLimits = TextFieldLineLimits.SingleLine, enabled = !saving,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { onDone() }),
+            onKeyboardAction = { onDone() },
             trailingIcon = {
                 if (!saving && value.text.isNotEmpty()) IconButton(onClick = {
-                    onValueChange(TextFieldValue())
+                    value.clearText()
                     focus.requestFocus()
-                }) { Icon(MiuixIcons.Clear, "清除文本") }
+                }) { Icon(rememberSymbolPainter(MiuixIcons.Symbol.Clear), "清除文本", Modifier.size(24.dp)) }
             })
         error?.let {
             Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceSecondary,

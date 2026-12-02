@@ -42,6 +42,7 @@ class DeviceUiStateTest {
         assertEquals(listOf(0x25, 0x23), available.map { it.id })
         assertFalse(SettingsCatalog.controlEnabled(state, available[0]))
         assertTrue(SettingsCatalog.controlEnabled(state, available[1]))
+        assertFalse(SettingsCatalog.controlEnabled(state.copy(controlRefreshUntil = 1), available[1]))
         assertFalse(SettingsCatalog.controlEnabled(state.copy(connected = false), available[1]))
         assertFalse(SettingsCatalog.controlEnabled(state, available[1].copy(writable = false)))
         assertTrue(SettingsCatalog.availableControls(state, listOf(0x17, 0xff)).isEmpty())

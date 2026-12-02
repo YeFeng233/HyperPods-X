@@ -66,6 +66,10 @@ https://support.apple.com/en-ie/109525
 iOS 界面的 SF Pro 字体按用户提供的 SFWindows v27.0.1789118100 获取，下载来源为该固定标签下的 SF Pro 常规体与斜体。字体属于 Apple 的独立专有授权；SFWindows 仓库的 MIT 声明不覆盖字体二进制。字体存放于本机忽略目录，仅通过构建任务进入生成的 APK assets，不写入 Git 或源码 ZIP。构建输入摘要与无字体回退方法见 `docs/UI-STYLES.md`。
 
 
+## miuix 关于页图标
+
+`res/drawable/hyperpods_about_icon.xml` 源自 HyperPods 图标工程的 `HyperPods.icon/Assets/Image.svg`。矢量保留原路径、114.202 × 86.2428 画布和 85% 填充不透明度。关于页用这个轮廓遮罩背景混色。
+
 ## Miuix native Settings artwork
 
 The Miuix theme alone uses resources extracted on 2026-10-30 from the user's
@@ -83,10 +87,6 @@ version 1.85, activity `plugin.settings.java.JavaActivity`.
   Both selected backgrounds use the light variant's 162-unit viewport and
   outer-ring geometry. The dark variant retains its native `#0073dd` blue
   so the selected disk, outer ring and circular hit region match in both themes.
-- `res/font/hyperos_battery_symbols.ttf`: a 20-glyph variable-font subset of the
-  user-provided `HyperOSSymbols-Content-RegularVF.ttf` (version 1.020), viewed in
-  Font Book. U+F03E1..U+F03EA are 10..100 percent battery fills; U+F03EB..U+F03F4
-  are the matching charging symbols. Original naming and copyright records remain.
 
 These OEM resources retain their original owners' rights and are excluded from
 HyperPods-X's GPL grant. Full APKs, decompiled code and device resource caches are

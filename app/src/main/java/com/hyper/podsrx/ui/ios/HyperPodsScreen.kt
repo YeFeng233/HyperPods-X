@@ -247,7 +247,8 @@ internal fun IosSettingsScreen(
                                                     Box(Modifier.fillMaxSize()) {
                                                         GlasmioPageBody(
                                                             contentPadding = bodyPadding,
-                                                            topBarBlurProgress = scrollState.scrollEdgeProgress(),
+                                                            scrollBarState = listState,
+                                                            topBarBlurProgress = scrollState.scrollEdgeProgress,
                                                         ) { padding ->
                                                             LazyColumn(
                                                                 state = listState,

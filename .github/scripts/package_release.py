@@ -1,4 +1,4 @@
-"""Package only committed source and a verified, signed device-test build."""
+"""Package committed source and a verified, signed APK."""
 
 import argparse
 import hashlib
@@ -15,14 +15,18 @@ import zipfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--glasmio-commit", help="Glasmio source revision used to build the APK.")
     parser.add_argument("--signature-report", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=Path("dist/github-release"))
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?", args.tag):
         raise ValueError("Invalid release tag")
+    if args.glasmio_commit is not None and not re.fullmatch(r"[0-9a-f]{40}", args.glasmio_commit):
+        raise ValueError("Invalid Glasmio source revision")
     version_file = (root / "app/build.gradle.kts").read_text(encoding="utf-8")
     version = re.search(r'versionName\s*=\s*"([^"]+)"', version_file).group(1)
+    apk_suffix = "-device-test" if version.endswith("-dev") else ""
     base_tag = "v" + version.removesuffix("-dev")
     if args.tag != base_tag and not re.fullmatch(re.escape(base_tag) + r"-r[1-9]\d*", args.tag):
         raise ValueError("Release tag does not match the app version")
@@ -44,7 +48,7 @@ def main():
     metadata = json.loads((root / "app/build/outputs/apk/deviceTest/output-metadata.json").read_text())
     if metadata["applicationId"] != "com.hyper.podsrx" or metadata["variantName"] != "deviceTest":
         raise ValueError("Unexpected APK identity or build variant")
-    if len(metadata["elements"]) != 1 or metadata["elements"][0]["versionName"] != version + "-device-test":
+    if len(metadata["elements"]) != 1 or metadata["elements"][0]["versionName"] != version + apk_suffix:
         raise ValueError("APK version does not match the source")
 
     totals = dict(tests=0, failures=0, errors=0, skipped=0)
@@ -82,7 +86,7 @@ def main():
         if Path(name).suffix.lower() in {".jks", ".keystore", ".p12", ".pfx", ".pem", ".key", ".apk"}:
             raise ValueError(f"Signing material or a binary build is tracked: {name}")
 
-    apk = output / f"HyperPods-X-{args.tag}-device-test.apk"
+    apk = output / f"HyperPods-X-{args.tag}{apk_suffix}.apk"
     shutil.copyfile(root / "app/build/outputs/apk/deviceTest/app-deviceTest.apk", apk)
     source = output / f"HyperPods-X-{args.tag}-source.zip"
     subprocess.run(["git", "archive", "--format=zip", "--prefix=HyperPods-X/", f"--output={source}", commit], cwd=root, check=True)
@@ -100,6 +104,8 @@ def main():
         "unit_tests": totals,
         "lint": lint,
     }
+    if args.glasmio_commit is not None:
+        info["glasmio_commit"] = args.glasmio_commit
     if os.environ.get("GITHUB_RUN_ID"):
         info["workflow_run_url"] = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     build_info = output / "build-info.json"
