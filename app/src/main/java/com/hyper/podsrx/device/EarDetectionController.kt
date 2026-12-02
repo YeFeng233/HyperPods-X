@@ -83,8 +83,9 @@ class EarDetectionController(context: Context) {
         val state = DeviceRepository.state.value
         val connected = state.connected && address == state.address
         val normalMode = audio.mode == AudioManager.MODE_NORMAL
-        val routed = state.earAutomation && connected && latest != null && normalMode && routeMatches(state.address)
+        val routed = !state.systemHandlesWear && state.earAutomation && connected && latest != null && normalMode && routeMatches(state.address)
         val status = when {
+            connected && state.systemHandlesWear -> text(R.string.wear_control_system)
             !state.earAutomation -> text(R.string.ear_detection_disabled)
             !connected -> text(R.string.waiting_control_connection)
             latest == null -> text(R.string.waiting_wearing_report)

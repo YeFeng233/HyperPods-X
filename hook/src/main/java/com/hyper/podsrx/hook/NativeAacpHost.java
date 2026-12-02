@@ -31,6 +31,8 @@ final class NativeAacpHost {
     private Link link;
     private long sequence;
     private volatile boolean closed;
+    volatile boolean appHandlesWear;
+    private boolean socketReadback;
 
     private static final class Link {
         final BluetoothSocket socket;
@@ -64,7 +66,7 @@ final class NativeAacpHost {
             host.installAirCoreReader(module, context.getClassLoader());
             Compatibility.installed("Native AACP readback");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            Compatibility.failed("Native AACP readback", error);
+            host.socketReadback = true;
             DiagnosticLog.w(TAG, "AirCore reader unavailable; observing socket streams", error);
             module.hook(BluetoothSocket.class.getMethod("getInputStream")).intercept(chain -> {
                 InputStream source = (InputStream) chain.proceed();
@@ -72,6 +74,7 @@ final class NativeAacpHost {
                 host.observe(socket, false);
                 return host.wrap(socket, source);
             });
+            Compatibility.installed("AACP socket reader");
         }
         module.hook(BluetoothSocket.class.getMethod("close")).intercept(chain -> {
             try {
@@ -90,7 +93,7 @@ final class NativeAacpHost {
         Method dispatch = transport.getDeclaredMethod("f", BluetoothDevice.class, byte[].class);
         Class<?> info = Class.forName("c2.e", false, loader);
         Method socketFor = info.getDeclaredMethod("h");
-        Method received = info.getDeclaredMethod("r", BluetoothDevice.class, byte[].class);
+        Method received = AirCoreMethods.unique(info, void.class, BluetoothDevice.class, byte[].class);
         module.hook(dispatch).intercept(chain -> {
             synchronized (this) {
                 BluetoothDevice device = (BluetoothDevice) chain.getArg(0);
@@ -254,7 +257,7 @@ final class NativeAacpHost {
         if (subscriber == null) return;
         try {
             HubHost.send(subscriber, HubWire.ON_AACP,
-                new HubBundles.AacpPacket(link.id, address, connected, packet).toBundle());
+                new HubBundles.AacpPacket(link.id, address, connected, packet, socketReadback, appHandlesWear).toBundle());
         } catch (RuntimeException | LinkageError error) {
             DiagnosticLog.w(TAG, "Native AACP relay unavailable", error);
         }

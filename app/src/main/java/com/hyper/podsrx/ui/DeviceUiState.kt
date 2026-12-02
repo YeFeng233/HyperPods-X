@@ -90,6 +90,12 @@ internal fun capabilitySummary(results: Map<String, String>, strings: Strings): 
     else failed.entries.joinToString(strings(R.string.diagnostic_separator)) { (component, error) -> strings(R.string.capability_failed, component, error) }
 }
 
+internal fun controlChannelDescription(state: PodsState, strings: Strings): String = strings(when {
+    !state.connected -> R.string.not_connected
+    state.socketReadback -> R.string.connected_socket_readback
+    else -> R.string.connected
+})
+
 internal fun wearingDescription(state: PodsState, strings: Strings): String = when {
     !state.connected -> strings(R.string.earbuds_not_connected)
     state.wearing == null -> strings(R.string.waiting_earbud_report)

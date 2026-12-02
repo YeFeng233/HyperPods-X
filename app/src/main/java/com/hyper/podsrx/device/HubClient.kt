@@ -72,7 +72,8 @@ class HubClient(context:Context,private val onLid:(event:Int,popup:Int)->Unit) :
         Intent(this.context,NativeControlReceiver::class.java).setAction(NativeControlWire.COMMAND),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
 
-    class NativeAacp(val host: IBinder, val session: Long, val address: String) {
+    class NativeAacp(val host: IBinder, val session: Long, val address: String,
+                     val socketReadback: Boolean = false, val appHandlesWear: Boolean = true) {
         // The host sends complete frames. Backpressure must not stall the ROM's reader.
         val packets = Channel<ByteArray>(384, BufferOverflow.DROP_OLDEST)
     }
@@ -108,7 +109,7 @@ class HubClient(context:Context,private val onLid:(event:Int,popup:Int)->Unit) :
         if (session <= 0 || !address.equals(DeviceRepository.state.value.address, true)) return
         val link = if (current?.session == session) current else {
             clearAacp()
-            NativeAacp(binder, session, address).also { aacp.value = it }
+            NativeAacp(binder, session, address, update.socketReadback(), update.appHandlesWear()).also { aacp.value = it }
         }
         update.packet()?.let { link.packets.trySend(it) }
     }

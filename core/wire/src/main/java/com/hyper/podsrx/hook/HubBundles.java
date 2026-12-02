@@ -127,19 +127,27 @@ public final class HubBundles {
     }
 
     /** ON_AACP, WRITE_AACP and RESTART_AACP identify a host socket by its generation and bound device. */
-    public record AacpPacket(long session, String address, boolean connected, byte[] packet) {
+    public record AacpPacket(long session, String address, boolean connected, byte[] packet,
+                             boolean socketReadback, boolean appHandlesWear) {
+        public AacpPacket(long session, String address, boolean connected, byte[] packet) {
+            this(session, address, connected, packet, false, true);
+        }
+
         public Bundle toBundle() {
             Bundle out = new Bundle();
             out.putLong("session", session);
             out.putString("address", address);
             out.putBoolean("connected", connected);
             out.putByteArray("packet", packet);
+            out.putBoolean("socketReadback", socketReadback);
+            out.putBoolean("appHandlesWear", appHandlesWear);
             return out;
         }
 
         public static AacpPacket from(Bundle in) {
             return new AacpPacket(in.getLong("session"), in.getString("address", ""),
-                in.getBoolean("connected"), in.getByteArray("packet"));
+                in.getBoolean("connected"), in.getByteArray("packet"),
+                in.getBoolean("socketReadback"), in.getBoolean("appHandlesWear", true));
         }
     }
 

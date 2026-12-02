@@ -603,4 +603,6 @@
     <string name="more_cancellation">"More Cancellation"</string>
     <string name="strength_swipe_hint">"Slide %1$s to continuously increase noise cancellation."</string>
     <string name="file_picker_failed">"Unable to open the save dialog. Try again later"</string>
+    <string name="wear_control_system">Wear playback managed by the system</string>
+    <string name="connected_socket_readback">Connected · Socket readback</string>
 </resources>
