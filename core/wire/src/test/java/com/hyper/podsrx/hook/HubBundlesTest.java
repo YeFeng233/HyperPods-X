@@ -62,11 +62,19 @@ public class HubBundlesTest {
     @Test public void nativeAacpUpdatePreservesSocketIdentityAndBytes() {
         String address = "AA:BB:CC:DD:EE:FF";
         byte[] packet = {4, 0, 4, 0, 9, 0, 13, 4, 0, 0, 0};
-        var update = HubBundles.AacpPacket.from(parcel(new HubBundles.AacpPacket(7, address, true, packet).toBundle()));
+        var update = HubBundles.AacpPacket.from(parcel(new HubBundles.AacpPacket(7, address, true, packet, true, false).toBundle()));
         assertEquals(7, update.session());
         assertEquals(address, update.address());
         assertTrue(update.connected());
         assertArrayEquals(packet, update.packet());
+        assertTrue(update.socketReadback());
+        assertFalse(update.appHandlesWear());
+
+        Bundle legacy = update.toBundle();
+        legacy.remove("socketReadback");
+        legacy.remove("appHandlesWear");
+        assertFalse(HubBundles.AacpPacket.from(legacy).socketReadback());
+        assertTrue(HubBundles.AacpPacket.from(legacy).appHandlesWear());
 
         var closed = HubBundles.AacpPacket.from(parcel(new HubBundles.AacpPacket(7, address, false, null).toBundle()));
         assertEquals(update.session(), closed.session());

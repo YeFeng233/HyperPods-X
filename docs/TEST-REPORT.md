@@ -1,6 +1,17 @@
 # HyperPods-X 真机联调与测试记录
 
-适配基线详见 [DEVICE-BASELINE.md](DEVICE-BASELINE.md)。本文档记录各功能迭代在目标真机（Xiaomi 17 Pro Max / HyperOS 4）及耳机（AirPods 5 / AirPods Pro 3）上的联调与验收结果。
+适配基线详见 [DEVICE-BASELINE.md](DEVICE-BASELINE.md)。小米 17 Pro Max 的完整验收使用 AirPods 5 和 AirPods Pro 3。
+
+## 小米 15 Pro 音频与蓝牙适配
+
+小米 15 Pro 搭载 HyperOS `OS4.0.4.0.XOBCNXM`，搭配 AirPods Pro 3 已通过完整验证。下表记录其中的音频与蓝牙适配结果。
+
+| 功能 | 实测结果 |
+| --- | --- |
+| AAC-ELD | 可协商 AAC-ELD 并播放音频 |
+| Dolby 空间音频 | 可通过 Dolby 厂商参数启用空间音频 |
+| MiSound 沉浸声 | MiSound `261013` 的沉浸声开关可用 |
+| AirCore | 佩戴播放控制生效，原生 AACP 通道可读回耳机设置 |
 
 ---
 

@@ -379,7 +379,7 @@ private fun LazyListScope.licenseSettings() {
 private fun LazyListScope.diagnosticsSettings(state: PodsState, strings: Strings) {
     val environment = buildList {
         add("模块框架" to state.framework.resolve(strings))
-        add("控制通道" to if (state.connected) "已连接" else "未连接")
+        add("控制通道" to controlChannelDescription(state, strings))
         add("原生弹窗" to if (state.nativePopup) state.nativePopupStatus.resolve(strings) else "已关闭")
         add("状态中心" to state.hubSummary(strings))
         state.hostCapabilities.forEach { (process, results) -> add(process to capabilitySummary(results, strings)) }

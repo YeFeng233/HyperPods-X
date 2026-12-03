@@ -114,14 +114,9 @@ public final class HyperPodsModule extends XposedModule {
         if (pkg.equals(HubWire.SOUND_SETTINGS)) {
             if (!pkg.equals(processName)) return;
             installDiagnosticBridge();
-            String component = "MiSound immersive sound";
-            try {
-                MiSoundSpatialAdapter.install(this, loader, getRemotePreferences("device_state"));
-                installed(component);
-            } catch (Exception | LinkageError error) {
-                Compatibility.failed(component, error);
-                moduleLog(Log.WARN, "HyperPods-X", component + " unavailable", error);
-            }
+            // On a cold load the host Application is not yet available in onPackageReady.
+            if (runningApp == null) main.post(() -> installMiSound(loader, null));
+            else installMiSound(loader, runningApp);
             return;
         }
         if (pkg.equals("com.android.settings") || pkg.equals("com.xiaomi.bluetooth") || pkg.equals("com.milink.service")) {
@@ -251,6 +246,24 @@ public final class HyperPodsModule extends XposedModule {
             };
             host.registerActivityLifecycleCallbacks(callbacks);
             ReloadLifecycle.add(() -> host.unregisterActivityLifecycleCallbacks(callbacks));
+        }
+    }
+
+    private void installMiSound(ClassLoader loader, Application app) {
+        if (!ReloadLifecycle.isActive()) return;
+        String component = "MiSound immersive sound";
+        try {
+            if (app == null) {
+                app = (Application) Class.forName("android.app.ActivityThread")
+                    .getMethod("currentApplication").invoke(null);
+            }
+            if (app == null) throw new IllegalStateException("MiSound Application unavailable");
+            long version = app.getPackageManager().getPackageInfo(HubWire.SOUND_SETTINGS, 0).getLongVersionCode();
+            MiSoundSpatialAdapter.install(this, loader, getRemotePreferences("device_state"), version);
+            installed(component);
+        } catch (ReflectiveOperationException | PackageManager.NameNotFoundException | RuntimeException | LinkageError error) {
+            Compatibility.failed(component, error);
+            moduleLog(Log.WARN, "HyperPods-X", component + " unavailable", error);
         }
     }
 

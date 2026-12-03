@@ -50,6 +50,8 @@ data class PodsState(
     ,val connectionPopup: Boolean = true
     ,val autoConnect: Boolean = true
     ,val lidOpen:Boolean?=null
+    ,val socketReadback: Boolean = false
+    ,val systemHandlesWear: Boolean = false
     ,val nativePopup:Boolean=true
     ,val nativePopupStatus:UiText=text(R.string.waiting_native_popup)
     ,val batteryAlerts:Boolean=true

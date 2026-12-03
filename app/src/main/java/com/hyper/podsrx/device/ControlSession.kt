@@ -336,7 +336,7 @@ class ControlSession(
                     val first = native.packets.receive()
                     if (hub.nativeAacp.value !== native) throw IOException(strings(R.string.control_channel_closed))
                     transport = shared
-                    val wasReadback = markOpened(R.string.native_aacp_connected)
+                    val wasReadback = markOpened(R.string.native_aacp_connected, native)
                     // The first AACP report confirms AirCore has sent the handshake.
                     initializeNativeReports(shared)
                     if (!wasReadback) watchdog = scope.launch {
@@ -476,10 +476,11 @@ class ControlSession(
         }
     }
 
-    private fun markOpened(log: Int): Boolean {
+    private fun markOpened(log: Int, native: HubClient.NativeAacp? = null): Boolean {
         val wasReadback = commands.opened()
         DeviceRepository.log(strings(log))
-        DeviceRepository.update { it.copy(status = text(R.string.reading_earbud_state), connected = true) }
+        DeviceRepository.update { it.copy(status = text(R.string.reading_earbud_state), connected = true,
+            socketReadback = native?.socketReadback == true, systemHandlesWear = native?.appHandlesWear == false) }
         listener.onOpened(wasReadback)
         return wasReadback
     }

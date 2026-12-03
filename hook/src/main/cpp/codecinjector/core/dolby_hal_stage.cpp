@@ -16,8 +16,10 @@
 #include <thread>
 #include <vector>
 
+#include <aidl/android/hardware/audio/effect/DefaultExtension.h>
 #include <aidl/android/hardware/audio/effect/IEffect.h>
 #include <aidl/android/hardware/audio/effect/IFactory.h>
+#include <aidl/android/hardware/audio/effect/VendorExtension.h>
 
 // The generated IEffect/IFactory sources also contain the service (Bn) side, which marks binders
 // VINTF-stable through a platform-only libbinder_ndk symbol the NDK stubs do not export. Only the
@@ -28,10 +30,12 @@ namespace port {
 namespace {
 
 using aidl::android::hardware::audio::effect::CommandId;
+using aidl::android::hardware::audio::effect::DefaultExtension;
 using aidl::android::hardware::audio::effect::IEffect;
 using aidl::android::hardware::audio::effect::IFactory;
 using aidl::android::hardware::audio::effect::Parameter;
 using aidl::android::hardware::audio::effect::Spatializer;
+using aidl::android::hardware::audio::effect::VendorExtension;
 using aidl::android::hardware::common::fmq::MQDescriptor;
 using aidl::android::hardware::common::fmq::SynchronizedReadWrite;
 using aidl::android::media::audio::common::AudioChannelLayout;
@@ -55,6 +59,12 @@ constexpr float kOutputGain = 0.5f;
 // had a whole 10 ms AAC-ELD frame period to be processed, so the encoder rarely waits.
 constexpr int kWaitUs = 8000;
 constexpr int kMaxConsecutiveFailures = 50;
+// Legacy SPATIALIZER_PARAM_* IDs for QTI/Dolby AIDL V2 vendorEffect implementations.
+constexpr int32_t kParamSpatializerLevel = 1;
+constexpr int32_t kParamHeadTrackingMode = 3;
+constexpr int32_t kParamHeadToStage = 6;
+constexpr int8_t kLevelMultichannel = 1;
+constexpr int8_t kHeadTrackingRelativeWorld = 2;
 
 // AOSP Spatializer type; the Dolby implementation registers with the same UUID.
 AudioUuid dolbySpatializer() {
@@ -174,6 +184,18 @@ Parameter spatializer(Spatializer value) {
         Parameter::Specific::make<Parameter::Specific::spatializer>(value));
 }
 
+Parameter vendorParam(int32_t id, const void* value, uint32_t size) {
+    DefaultExtension ext;
+    ext.bytes.resize(16 + size, 0);
+    const int32_t header[4] = {0, 4, static_cast<int32_t>(size), id};
+    memcpy(ext.bytes.data(), header, sizeof(header));
+    if (size > 0) memcpy(ext.bytes.data() + sizeof(header), value, size);
+    VendorExtension vendor;
+    vendor.extension.setParcelable(ext);
+    return Parameter::make<Parameter::specific>(
+        Parameter::Specific::make<Parameter::Specific::vendorEffect>(std::move(vendor)));
+}
+
 int64_t elapsedRealtimeMs() {
     timespec now{};
     clock_gettime(CLOCK_BOOTTIME, &now);
@@ -190,6 +212,7 @@ struct DolbyHalStage::Session {
     Queue<float> output;
     std::vector<float> current, previous, result;
     size_t frames = 0;
+    bool vendorParams = false;
     bool pending = false;  // a submitted frame whose result is not collected yet
     bool stale = false;    // the pending result belongs to a frame already passed through
     int failures = 0;
@@ -281,22 +304,43 @@ bool DolbyHalStage::start(uint32_t sample_rate, size_t frames) {
     AudioDeviceDescription device;
     device.type = AudioDeviceType::OUT_DEVICE;
     device.connection = AudioDeviceDescription::CONNECTION_BT_A2DP;
-    const auto configure = [&](const Parameter& parameter) {
+    const auto configure = [&](const char* name, const Parameter& parameter) {
         auto result = s->effect->setParameter(parameter);
         if (!result.isOk()) __android_log_print(ANDROID_LOG_WARN, kTag,
-            "stage=dolby event=parameter_failed %s", result.getDescription().c_str());
+            "stage=dolby event=parameter_failed parameter=%s status=%s",
+            name, result.getDescription().c_str());
         return result.isOk();
     };
-    if (!configure(Parameter::make<Parameter::deviceDescription>(
-            std::vector<AudioDeviceDescription>{device})) ||
-        !configure(spatializer(Spatializer::make<Spatializer::spatializationLevel>(
-            Spatialization::Level::MULTICHANNEL))) ||
-        !configure(spatializer(Spatializer::make<Spatializer::spatializationMode>(
-            Spatialization::Mode::BINAURAL))) ||
-        !configure(spatializer(Spatializer::make<Spatializer::headTrackingConnectionMode>(
-            HeadTracking::ConnectionMode::FRAMEWORK_PROCESSED))) ||
-        !configure(spatializer(Spatializer::make<Spatializer::headTrackingMode>(
-            HeadTracking::Mode::RELATIVE_WORLD)))) {
+    bool configured = configure("deviceDescription", Parameter::make<Parameter::deviceDescription>(
+        std::vector<AudioDeviceDescription>{device}));
+    if (configured) {
+        auto levelStatus = s->effect->setParameter(spatializer(
+            Spatializer::make<Spatializer::spatializationLevel>(Spatialization::Level::MULTICHANNEL)));
+        if (levelStatus.isOk()) {
+            configured =
+                configure("spatializationMode", spatializer(Spatializer::make<Spatializer::spatializationMode>(
+                    Spatialization::Mode::BINAURAL))) &&
+                configure("headTrackingConnectionMode",
+                    spatializer(Spatializer::make<Spatializer::headTrackingConnectionMode>(
+                        HeadTracking::ConnectionMode::FRAMEWORK_PROCESSED))) &&
+                configure("headTrackingMode", spatializer(Spatializer::make<Spatializer::headTrackingMode>(
+                    HeadTracking::Mode::RELATIVE_WORLD)));
+        } else if (levelStatus.getExceptionCode() == EX_ILLEGAL_ARGUMENT) {
+            s->vendorParams = true;
+            configured =
+                configure("vendor.spatializationLevel",
+                    vendorParam(kParamSpatializerLevel, &kLevelMultichannel, sizeof(kLevelMultichannel))) &&
+                configure("vendor.headTrackingMode",
+                    vendorParam(kParamHeadTrackingMode, &kHeadTrackingRelativeWorld,
+                        sizeof(kHeadTrackingRelativeWorld)));
+        } else {
+            __android_log_print(ANDROID_LOG_WARN, kTag,
+                "stage=dolby event=parameter_failed parameter=spatializationLevel status=%s",
+                levelStatus.getDescription().c_str());
+            configured = false;
+        }
+    }
+    if (!configured) {
         s->effect->close();
         s->factory->destroyEffect(s->effect);
         return false;
@@ -339,11 +383,13 @@ bool DolbyHalStage::start(uint32_t sample_rate, size_t frames) {
             lock.unlock();
             timespec t0;
             clock_gettime(CLOCK_MONOTONIC, &t0);
-            HeadTracking::SensorData data = HeadTracking::SensorData::make<
-                HeadTracking::SensorData::headToStage>(std::array<float, 6>{
-                    0, 0, 0, pose[0], pose[1], pose[2]});
-            if (raw->effect->setParameter(spatializer(
-                    Spatializer::make<Spatializer::headTrackingSensorData>(data))).isOk()) {
+            const std::array<float, 6> headToStage{0, 0, 0, pose[0], pose[1], pose[2]};
+            const Parameter parameter = raw->vendorParams
+                ? vendorParam(kParamHeadToStage, headToStage.data(), sizeof(headToStage))
+                : spatializer(Spatializer::make<Spatializer::headTrackingSensorData>(
+                      HeadTracking::SensorData::make<HeadTracking::SensorData::headToStage>(
+                          headToStage)));
+            if (raw->effect->setParameter(parameter).isOk()) {
                 sent = pose;
                 last_pose_applied_ms_.store(captured);
             }
@@ -354,11 +400,13 @@ bool DolbyHalStage::start(uint32_t sample_rate, size_t frames) {
         }
     });
 
+    const char* mode = s->vendorParams ? "vendor" : "aidl";
     std::lock_guard<std::mutex> lock(mutex_);
     session_ = std::move(s);
     ready_.store(true, std::memory_order_release);
-    __android_log_print(ANDROID_LOG_WARN, kTag, "stage=dolby event=started rate=%u frames=%zu",
-                        sample_rate, frames);
+    __android_log_print(ANDROID_LOG_WARN, kTag,
+                        "stage=dolby event=started rate=%u frames=%zu mode=%s",
+                        sample_rate, frames, mode);
     return true;
 }
 

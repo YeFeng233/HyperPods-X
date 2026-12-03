@@ -136,6 +136,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             catch (Exception | LinkageError error) { DiagnosticLog.w(TAG, "AirCore retry hook unavailable", error); }
             try {
                 host.hookWearPlayback(module, context.getClassLoader());
+                host.nativeAacp.appHandlesWear = true;
                 Compatibility.installed("AirCore wear playback");
             } catch (Exception | LinkageError error) {
                 Compatibility.failed("AirCore wear playback", error);
@@ -228,7 +229,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         // AirCore also sends play/pause for wear reports. EarDetectionController applies the
         // user's preference while the app is receiving these reports on the shared socket.
         Class<?> wearManager = Class.forName("d2.a", false, loader);
-        Method playback = wearManager.getDeclaredMethod("t", Context.class, BluetoothDevice.class,
+        Method playback = AirCoreMethods.unique(wearManager, boolean.class, Context.class, BluetoothDevice.class,
             int.class, BluetoothA2dp.class);
         module.hook(playback).intercept(chain -> {
             BluetoothDevice device = (BluetoothDevice) chain.getArg(1);

@@ -23,6 +23,7 @@ import com.hyper.podsrx.ui.LocalChangeUiStyle
 import com.hyper.podsrx.ui.LocalLogExport
 import com.hyper.podsrx.ui.UiStyle
 import com.hyper.podsrx.ui.batteryPresentation
+import com.hyper.podsrx.ui.controlChannelDescription
 import com.hyper.podsrx.ui.capabilitySummary
 import com.hyper.podsrx.ui.label
 import com.hyper.podsrx.ui.spatialPresentation
@@ -515,7 +516,7 @@ private fun LazyListScope.DiagnosticsSettings(state: PodsState, strings: Strings
     item("environment") {
         Section(strings(R.string.current_environment)) {
             InfoRow(strings(R.string.module_framework), state.framework.resolve(strings))
-            InfoRow(strings(R.string.control_channel), if (state.connected) strings(R.string.connected) else strings(R.string.not_connected))
+            InfoRow(strings(R.string.control_channel), controlChannelDescription(state, strings))
             InfoRow(strings(R.string.native_popup), if (state.nativePopup) state.nativePopupStatus.resolve(strings) else strings(R.string.disabled))
             InfoRow(strings(R.string.state_hub), state.hubSummary(strings))
             state.hostCapabilities.forEach { (process, results) -> InfoRow(process, capabilitySummary(results, strings = strings)) }

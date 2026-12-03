@@ -232,11 +232,14 @@ struct Image {
 };
 
 bool known_bluetooth_abi(const dl_phdr_info& image) {
-    // These private codec object and vtable layouts were verified on this Bluetooth APEX.
-    // Vendor builds can keep the same symbols while changing the objects behind them.
-    constexpr uint8_t verified[] = {
-        0xd4, 0x90, 0x07, 0x5e, 0xe8, 0x5a, 0x30, 0x56,
-        0x47, 0xd1, 0xf6, 0xac, 0xf7, 0x0d, 0x7e, 0x40,
+    // Matching symbols alone do not establish the private A2DP object and vtable layouts.
+    constexpr uint8_t verified[][16] = {
+        // Xiaomi 17 Pro Max, HyperOS OS4.0.8.0.XPBCNXM
+        {0xd4, 0x90, 0x07, 0x5e, 0xe8, 0x5a, 0x30, 0x56,
+         0x47, 0xd1, 0xf6, 0xac, 0xf7, 0x0d, 0x7e, 0x40},
+        // Xiaomi 15 Pro, HyperOS OS4.0.4.0.XOBCNXM (statically checked)
+        {0xa0, 0xf1, 0x86, 0x00, 0xb1, 0xe8, 0x88, 0xb9,
+         0xc2, 0xac, 0x98, 0x2f, 0xfe, 0x11, 0x9d, 0x42},
     };
     for (size_t i = 0; i < image.dlpi_phnum; ++i) {
         const auto& segment = image.dlpi_phdr[i];
@@ -252,8 +255,11 @@ bool known_bluetooth_abi(const dl_phdr_info& image) {
             const size_t description_size = (static_cast<size_t>(note.n_descsz) + 3) & ~size_t{3};
             if (name_size > remaining || description_size > remaining - name_size) break;
             if (note.n_type == NT_GNU_BUILD_ID && note.n_namesz == 4 &&
-                    note.n_descsz == sizeof(verified) && memcmp(bytes, "GNU", 4) == 0 &&
-                    memcmp(bytes + name_size, verified, sizeof(verified)) == 0) return true;
+                    note.n_descsz == sizeof(verified[0]) && memcmp(bytes, "GNU", 4) == 0) {
+                for (const auto& id : verified) {
+                    if (memcmp(bytes + name_size, id, sizeof(id)) == 0) return true;
+                }
+            }
             bytes += name_size + description_size;
             remaining -= name_size + description_size;
         }
