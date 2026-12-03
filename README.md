@@ -77,7 +77,7 @@ HyperPods-X v0.6.0 的动态头部追踪已通过真机验证。
 
 ## 已知限制
 
-- **验证基线**：当前仅在 Xiaomi 17 Pro Max（HyperOS 4 / Android 17 / API 37）与 AirPods 5、AirPods Pro 3 上完成完整验证。
+- **验证基线**：Xiaomi 17 Pro Max（HyperOS 4 / Android 17 / API 37）搭配 AirPods 5、AirPods Pro 3 已完成完整验证。小米 15 Pro 搭载 HyperOS `OS4.0.4.0.XOBCNXM`，搭配 AirPods Pro 3 已通过完整验证。
 - **超级岛交互**：目前仅展示电量状态，点击暂不触发页面跳转。
 - **Apple 生态功能**：不支持 Apple 查找网络（Find My）、固件升级及导入 Apple 个人空间音频轮廓。
 - **空间音频细节**：头部追踪的长周期漂移补偿仍在持续优化中。

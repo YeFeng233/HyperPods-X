@@ -77,7 +77,7 @@ If you encounter connection or popup issues, generate a diagnostic bundle (ZIP) 
 
 ## Known Limitations
 
-- **Verified Baseline**: Fully tested only on Xiaomi 17 Pro Max (HyperOS 4 / Android 17 / API 37) with AirPods 5 and AirPods Pro 3.
+- **Verified Baseline**: Full testing covered the Xiaomi 17 Pro Max (HyperOS 4 / Android 17 / API 37) with AirPods 5 and AirPods Pro 3. The Xiaomi 15 Pro running HyperOS `OS4.0.4.0.XOBCNXM` also passed full testing with AirPods Pro 3.
 - **HyperIsland Interaction**: Currently displays battery status only; tapping the island does not trigger navigation.
 - **Apple Ecosystem Features**: Apple Find My, firmware updates, and Personalized Spatial Audio profile import are not supported.
 - **Head Tracking**: Long-duration drift compensation is still under active refinement.
