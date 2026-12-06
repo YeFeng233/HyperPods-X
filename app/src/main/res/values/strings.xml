@@ -603,4 +603,5 @@
     <string name="more_cancellation">"More Cancellation"</string>
     <string name="strength_swipe_hint">"Slide %1$s to continuously increase noise cancellation."</string>
     <string name="file_picker_failed">"Unable to open the save dialog. Try again later"</string>
+    <string name="status_bar_battery">"Status Bar Battery Icon"</string>
 </resources>

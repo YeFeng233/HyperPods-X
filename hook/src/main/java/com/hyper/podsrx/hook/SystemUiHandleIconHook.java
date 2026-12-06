@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.content.res.AssetManager;
 import android.graphics.Canvas;
@@ -44,17 +45,27 @@ final class SystemUiHandleIconHook {
     private static Typeface symbolTypeface;
     private static Field slotField;
     private static final Map<Object, String> iconSlots = new WeakHashMap<>();
+    private static final Map<Object, Boolean> trackedViews = new WeakHashMap<>();
     private static final Map<HandleBatteryDrawable, Boolean> headsetDrawables = new WeakHashMap<>();
+    private static final Handler main = new Handler(Looper.getMainLooper());
     private static volatile int headsetComponent;
+    private static volatile boolean showStatusBarBattery = true;
+    private static volatile Object iconController;
+    private static volatile Method setIconVisibilityMethod;
+    private static volatile Method updateDrawableMethod;
+    private static volatile Boolean requestedCaseVisibility;
+    private static boolean updatingVisibility;
     private static boolean listeningForHeadset;
 
     private SystemUiHandleIconHook() {}
 
-    static void install(XposedModule module, ClassLoader loader) throws Exception {
+    static void install(XposedModule module, ClassLoader loader, SharedPreferences config) throws Exception {
+        showStatusBarBattery = config == null || config.getBoolean("status_bar_battery", true);
         Class<?> iconView = Class.forName("com.android.systemui.statusbar.StatusBarIconView", false, loader);
         Typeface typeface = loadSymbolTypeface(module);
         if (typeface == null) throw new IllegalStateException("SF Symbols font is unavailable");
         slotField = findField(iconView, "mSlot");
+        updateDrawableMethod = findMethod(iconView, "updateDrawable", boolean.class);
         List<Method> getIcons = getIconMethods(iconView);
         if (getIcons.isEmpty()) throw new NoSuchMethodException("StatusBarIconView.getIcon");
         for (Method getIcon : getIcons) {
@@ -94,18 +105,110 @@ final class SystemUiHandleIconHook {
             "com.android.systemui.statusbar.phone.ui.StatusBarIconControllerImpl",
             "com.android.systemui.statusbar.phone.StatusBarIconControllerImpl");
         if (controller != null) {
+            setIconVisibilityMethod = findMethod(controller, "setIconVisibility", String.class, boolean.class);
             List<Method> controllerSetIcons = getMethods(controller, "setIcon", 2);
             for (Method setIcon : controllerSetIcons) {
                 module.hook(setIcon).intercept(chain -> {
+                    captureIconController(chain.getThisObject());
                     Object slot = chain.getArg(0);
                     Object result = chain.proceed();
                     if (slot instanceof String) rememberSlot((String) slot, chain.getArg(1));
                     return result;
                 });
             }
+            if (setIconVisibilityMethod != null) {
+                module.hook(setIconVisibilityMethod).intercept(chain -> {
+                    captureIconController(chain.getThisObject());
+                    Object slot = chain.getArg(0);
+                    Object visibleArg = chain.getArg(1);
+                    if (!updatingVisibility && BatteryIcon.CASE.slot.equals(slot) && visibleArg instanceof Boolean visible) {
+                        requestedCaseVisibility = visible;
+                        if (!showStatusBarBattery && visible) {
+                            return chain.proceed(new Object[] {slot, Boolean.FALSE});
+                        }
+                    }
+                    return chain.proceed();
+                });
+            }
         }
+        SharedPreferences.OnSharedPreferenceChangeListener configListener =
+            config == null ? null : (prefs, key) -> {
+                if (!ReloadLifecycle.isActive()) return;
+                if (key == null || "status_bar_battery".equals(key)) {
+                    boolean next = prefs.getBoolean("status_bar_battery", true);
+                    if (next == showStatusBarBattery) return;
+                    showStatusBarBattery = next;
+                    main.post(SystemUiHandleIconHook::applyStatusBarBatteryPreference);
+                }
+            };
+        if (config != null && configListener != null) {
+            config.registerOnSharedPreferenceChangeListener(configListener);
+        }
+        ReloadLifecycle.add(() -> {
+            if (config != null && configListener != null) {
+                config.unregisterOnSharedPreferenceChangeListener(configListener);
+            }
+            main.removeCallbacksAndMessages(null);
+            synchronized (SystemUiHandleIconHook.class) {
+                iconSlots.clear();
+                trackedViews.clear();
+                listeningForHeadset = false;
+            }
+            synchronized (headsetDrawables) {
+                headsetDrawables.clear();
+            }
+            iconController = null;
+            setIconVisibilityMethod = null;
+            updateDrawableMethod = null;
+            requestedCaseVisibility = null;
+            updatingVisibility = false;
+        });
         listenForHeadset();
         DiagnosticLog.i(TAG, "SystemUI handle battery icon hook installed methods=" + getIcons.size());
+    }
+
+    private static void captureIconController(Object controller) {
+        if (controller == null || iconController == controller) return;
+        iconController = controller;
+        if (!showStatusBarBattery) main.post(SystemUiHandleIconHook::applyCaseVisibility);
+    }
+
+    private static void applyStatusBarBatteryPreference() {
+        if (!ReloadLifecycle.isActive()) return;
+        applyCaseVisibility();
+        refreshTrackedViews();
+    }
+
+    private static void applyCaseVisibility() {
+        Object controller = iconController;
+        Method method = setIconVisibilityMethod;
+        if (controller == null || method == null) return;
+        boolean visible = showStatusBarBattery && Boolean.TRUE.equals(requestedCaseVisibility);
+        updatingVisibility = true;
+        try {
+            method.invoke(controller, BatteryIcon.CASE.slot, visible);
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            DiagnosticLog.w(TAG, "SystemUI case icon visibility update skipped", error);
+        } finally {
+            updatingVisibility = false;
+        }
+    }
+
+    private static void refreshTrackedViews() {
+        Method update = updateDrawableMethod;
+        if (update == null) return;
+        Object[] views;
+        synchronized (SystemUiHandleIconHook.class) {
+            views = trackedViews.keySet().toArray();
+        }
+        for (Object view : views) {
+            if (view == null) continue;
+            try {
+                update.invoke(view, Boolean.TRUE);
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                DiagnosticLog.w(TAG, "SystemUI icon view refresh skipped", error);
+            }
+        }
     }
 
     private static synchronized void listenForHeadset() {
@@ -238,6 +341,10 @@ final class SystemUiHandleIconHook {
             batteryIcon = BatteryIcon.forResource(resourceName(owner, icon));
         }
         if (batteryIcon == null) return drawable;
+        if (owner != null) {
+            synchronized (SystemUiHandleIconHook.class) { trackedViews.put(owner, Boolean.TRUE); }
+        }
+        if (!showStatusBarBattery) return drawable;
 
         HandleBatteryDrawable replacement = new HandleBatteryDrawable(drawable, typeface, batteryIcon);
         if (!replacement.symbolPaint.hasGlyph(batteryIcon.glyph)) return drawable;
@@ -275,6 +382,21 @@ final class SystemUiHandleIconHook {
             if (name.startsWith(HEADSET.resourcePrefix)) return HEADSET;
             return null;
         }
+    }
+
+    private static Method findMethod(Class<?> type, String name, Class<?>... params) {
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            try {
+                Method method = current.getDeclaredMethod(name, params);
+                method.setAccessible(true);
+                return method;
+            } catch (NoSuchMethodException ignored) {
+            } catch (RuntimeException error) {
+                DiagnosticLog.w(TAG, "SystemUI method unavailable: " + name, error);
+                return null;
+            }
+        }
+        return null;
     }
 
     private static Field findField(Class<?> type, String name) {

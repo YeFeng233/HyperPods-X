@@ -222,4 +222,13 @@ public class HubBundlesTest {
         assertEquals(-1, empty.control.wearCount);
         assertTrue(HubBundles.batteries(new Bundle()).isEmpty());
     }
+
+    @Test public void batteryTargetMatchesBoundAddressOnlyWithValidReading() {
+        String bound = "AA:BB:CC:DD:EE:FF";
+        assertTrue(NativeControlWire.isBatteryTarget("aa:bb:cc:dd:ee:ff", bound, true, 80, -1, -1));
+        assertTrue(NativeControlWire.isBatteryTarget(bound, bound, true, -1, -1, 100));
+        assertFalse(NativeControlWire.isBatteryTarget(bound, bound, true, -1, -1, -1));
+        assertFalse(NativeControlWire.isBatteryTarget(bound, bound, false, 80, 80, 80));
+        assertFalse(NativeControlWire.isBatteryTarget("11:22:33:44:55:66", bound, true, 80, 80, 80));
+    }
 }

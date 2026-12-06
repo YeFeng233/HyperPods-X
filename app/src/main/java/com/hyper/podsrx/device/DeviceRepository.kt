@@ -66,6 +66,7 @@ data class PodsState(
     /** Process to component to "" when its hook installed, or the failure's class name. */
     ,val hostCapabilities:Map<String,Map<String,String>> = emptyMap()
     ,val externalBridgeEnabled: Boolean = false
+    ,val statusBarBattery: Boolean = true
 ) {
     val displayName:String get()=localName.ifBlank{name}
     val headset:HeadsetModels.Model get()=HeadsetModels.of(model,product)
@@ -105,7 +106,8 @@ object DeviceRepository {
         val p = app.getSharedPreferences("app", Context.MODE_PRIVATE)
         update { it.copy(address = p.getString("address", "")!!, name = p.getString("name", "AirPods")!!,
             popupEnabled = p.getBoolean("popup",true), earAutomation = p.getBoolean("earAutomation",false),connectionPopup=p.getBoolean("connectionPopup",true),autoConnect=p.getBoolean("autoConnect",true),nativePopup=p.getBoolean("nativePopup",true),batteryAlerts=p.getBoolean("batteryAlerts",true),product=p.getInt("product",-1),
-            externalBridgeEnabled = p.getBoolean(EXTERNAL_BRIDGE_ENABLED, false)) }
+            externalBridgeEnabled = p.getBoolean(EXTERNAL_BRIDGE_ENABLED, false),
+            statusBarBattery = p.getBoolean("statusBarBattery", true)) }
         // The case advertises its status even with the lid closed, so readings are never restored from disk.
         app.deleteSharedPreferences("battery_history")
     }
@@ -163,7 +165,7 @@ object DeviceRepository {
         if (state.value.running) stop()
         app.getSharedPreferences("app",Context.MODE_PRIVATE).edit().putString("address",device.address).putString("name",device.name ?: "AirPods").remove("product").apply()
         update { PodsState(name=device.name ?: "AirPods", address=device.address,framework=it.framework,frameworkApi=it.frameworkApi,popupEnabled=it.popupEnabled,earAutomation=it.earAutomation,connectionPopup=it.connectionPopup,autoConnect=it.autoConnect,nativePopup=it.nativePopup,batteryAlerts=it.batteryAlerts,
-            externalBridgeEnabled = it.externalBridgeEnabled) }
+            externalBridgeEnabled = it.externalBridgeEnabled, statusBarBattery = it.statusBarBattery) }
         refreshLocalName()
         FrameworkBridge.publish()
         start()
@@ -193,6 +195,11 @@ object DeviceRepository {
     }
     fun setBatteryAlerts(enabled:Boolean) {
         app.getSharedPreferences("app",0).edit().putBoolean("batteryAlerts",enabled).apply();update{it.copy(batteryAlerts=enabled)};FrameworkBridge.publish()
+    }
+    fun setStatusBarBattery(enabled: Boolean) {
+        app.getSharedPreferences("app", Context.MODE_PRIVATE).edit().putBoolean("statusBarBattery", enabled).apply()
+        update { it.copy(statusBarBattery = enabled) }
+        FrameworkBridge.publish()
     }
     // The provider may receive its first call before Application.onCreate has loaded PodsState.
     internal fun externalBridgeEnabled(context: Context): Boolean =

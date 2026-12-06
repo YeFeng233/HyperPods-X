@@ -165,7 +165,7 @@ final class NativeControlPanelAdapter {
             try {
                 Object info = chain.getArg(0);
                 String target = info == null ? null : (String) adapter.address.get(info);
-                if (adapter.freshTarget(target)) {
+                if (adapter.artworkTarget(target)) {
                     View detail = (View) chain.getThisObject();
                     int icon = detail.getResources().getIdentifier("circulate_airpods_headset_icon", "drawable",
                         detail.getContext().getPackageName());
@@ -188,7 +188,7 @@ final class NativeControlPanelAdapter {
             try {
                 Object info = adapter.deviceInfo.invoke(detail);
                 String target = info == null ? null : (String) adapter.address.get(info);
-                if (adapter.freshTarget(target)) adapter.applyCardArtwork(detail);
+                if (adapter.artworkTarget(target)) adapter.applyCardArtwork(detail);
             } catch (ReflectiveOperationException | PackageManager.NameNotFoundException | RuntimeException error) {
                 DiagnosticLog.w("HyperPods-X", "Native headset card artwork unavailable", error);
             }
@@ -284,6 +284,10 @@ final class NativeControlPanelAdapter {
 
     private boolean fresh(String target) {
         return freshTarget(target) && preferences.getBoolean("panel_anc_available", false);
+    }
+
+    private boolean artworkTarget(String target) {
+        return freshTarget(target) || (active() && NativeDeviceCenterAdapter.isBatteryTarget(preferences, target));
     }
 
     private boolean freshTarget(String target) {
@@ -514,7 +518,7 @@ final class NativeControlPanelAdapter {
         if (detailType.isInstance(view)) {
             refresh(view);
             Object info = deviceInfo.invoke(view);
-            boolean bound = info != null && freshTarget((String) address.get(info));
+            boolean bound = info != null && artworkTarget((String) address.get(info));
             boolean applied = false;
             if (bound) {
                 try { applied = applyCardArtwork(view); }

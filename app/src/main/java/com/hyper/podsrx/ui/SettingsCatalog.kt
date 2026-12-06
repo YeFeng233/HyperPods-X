@@ -47,7 +47,8 @@ internal enum class SettingsToggle(val key: String, val title: String) {
     OPEN_CASE_POPUP("popup", "开盖弹窗"),
     NATIVE_POPUP("nativePopup", "系统原生弹窗"),
     CONNECTION_POPUP("connectionPopup", "连接电量卡片"),
-    BATTERY_ALERTS("batteryAlerts", "电量提醒");
+    BATTERY_ALERTS("batteryAlerts", "电量提醒"),
+    STATUS_BAR_BATTERY("statusBarBattery", "状态栏电量图标");
 
     fun checked(state: PodsState): Boolean = when (this) {
         EAR_AUTOMATION -> state.earAutomation
@@ -56,6 +57,7 @@ internal enum class SettingsToggle(val key: String, val title: String) {
         NATIVE_POPUP -> state.nativePopup
         CONNECTION_POPUP -> state.connectionPopup
         BATTERY_ALERTS -> state.batteryAlerts
+        STATUS_BAR_BATTERY -> state.statusBarBattery
     }
 }
 
@@ -159,7 +161,7 @@ internal object SettingsCatalog {
         SettingsSectionSpec("appearance", "外观", listOf("style", "language")),
         SettingsSectionSpec("popups", "弹窗与提醒", popupToggles.map(SettingsToggle::key)),
         SettingsSectionSpec("previews", null, listOf("batteryPreview", "islandPreview")),
-        SettingsSectionSpec("systemIntegration", "系统集成", listOf("nativeScope", "restartHosts", "overlayPermission", "bluetoothSettings", "externalBridge")),
+        SettingsSectionSpec("systemIntegration", "系统集成", listOf("nativeScope", "restartHosts", "overlayPermission", "bluetoothSettings", "statusBarBattery", "externalBridge")),
         SettingsSectionSpec("moduleInformation", null, listOf("connection", "diagnostics", "exportLogs", "about")),
     )
     fun moduleSection(key: String): SettingsSectionSpec = moduleSections.first { it.key == key }

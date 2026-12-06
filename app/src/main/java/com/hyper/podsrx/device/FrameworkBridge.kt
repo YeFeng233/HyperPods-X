@@ -38,6 +38,7 @@ object FrameworkBridge {
                 ?.putBoolean("popup_enabled", s.popupEnabled)
                 ?.putBoolean("native_popup", s.nativePopup)
                 ?.putBoolean("battery_alerts", s.batteryAlerts)
+                ?.putBoolean("status_bar_battery", s.statusBarBattery)
                 ?.putBoolean("auto_connect", s.autoConnect)
                 ?.putBoolean("app_foreground", DeviceRepository.pagesVisible.value > 0)
                 ?.putLong("app_foreground_at", System.currentTimeMillis())

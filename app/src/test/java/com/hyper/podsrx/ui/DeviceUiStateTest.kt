@@ -49,6 +49,8 @@ class DeviceUiStateTest {
         assertEquals("耳机侧入耳检测", SettingsCatalog.toggleTitle(Controls.all.first { it.id == 0x0a }, strings))
         assertTrue(SettingsToggle.AUTO_CONNECT.checked(PodsState(autoConnect = true)))
         assertFalse(SettingsToggle.AUTO_CONNECT.checked(PodsState(autoConnect = false)))
+        assertTrue(SettingsToggle.STATUS_BAR_BATTERY.checked(PodsState(statusBarBattery = true)))
+        assertFalse(SettingsToggle.STATUS_BAR_BATTERY.checked(PodsState(statusBarBattery = false)))
     }
 
     @Test fun settingsRoutesPreserveExternalAliasesAndDeviceSpecificTitles() {

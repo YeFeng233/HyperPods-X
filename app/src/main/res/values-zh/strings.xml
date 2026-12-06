@@ -600,4 +600,5 @@
     <string name="more_cancellation">"更降噪"</string>
     <string name="strength_swipe_hint">"向%1$s滑动增强降噪，连续调节。"</string>
     <string name="file_picker_failed">"无法打开文件保存界面，请稍后重试"</string>
+    <string name="status_bar_battery">"状态栏电量图标"</string>
 </resources>

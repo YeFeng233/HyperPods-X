@@ -45,13 +45,13 @@ final class NativeControlHost {
         // AirCore's AACP reports and the headset card's state record have independent sources.
         // The hub can report valid identity and batteries while the ROM's card record is empty.
         module.hook(identity).intercept(chain ->
-            host.matches((String) chain.getArg(0)) ? true : chain.proceed());
+            host.matchesBattery((String) chain.getArg(0)) ? true : chain.proceed());
         module.hook(stateRead).intercept(chain ->
-            host.matches((String) chain.getArg(0)) ? host.state() : chain.proceed());
+            host.matchesBattery((String) chain.getArg(0)) ? host.state() : chain.proceed());
         module.hook(providerCall).intercept(chain -> {
             if ("getAirpodsState".equals(chain.getArg(0))) {
                 Object original = chain.proceed();
-                if (!(original instanceof Bundle result) || !host.matches((String) chain.getArg(1))) return original;
+                if (!(original instanceof Bundle result) || !host.matchesBattery((String) chain.getArg(1))) return original;
                 String[] values = host.state();
                 result.putString("modelName", TEMPLATE);
                 result.putString("connectState", "2");
@@ -99,6 +99,14 @@ final class NativeControlHost {
             if (key == null || key.startsWith("panel_") || key.startsWith("native_") || "address".equals(key)) scheduleNotify();
         };
         preferences.registerOnSharedPreferenceChangeListener(listener);
+    }
+
+    private boolean matchesBattery(String address) {
+        if (!ReloadLifecycle.isActive()) return false;
+        if (matches(address)) return true;
+        return NativeControlWire.isBatteryTarget(address, preferences.getString("address", ""),
+            preferences.getBoolean("enabled", false), preferences.getInt("native_left", -1),
+            preferences.getInt("native_right", -1), preferences.getInt("native_box", -1));
     }
 
     private boolean matches(String address) {

@@ -102,7 +102,7 @@ public final class HyperPodsModule extends XposedModule {
         if (pkg.equals("com.android.systemui")) {
             if (!processName.equals(pkg)) return;
             try {
-                SystemUiHandleIconHook.install(this, loader);
+                SystemUiHandleIconHook.install(this, loader, getRemotePreferences("device_state"));
                 installed("SystemUI handle battery icon");
                 try { DeviceCenterIconHook.install(this, loader); installed("SystemUI Device Center icon"); }
                 catch (Throwable error) { installationFailure("SystemUI Device Center icon", error); }
@@ -133,6 +133,12 @@ public final class HyperPodsModule extends XposedModule {
             if (processName.equals(pkg+":ui")) {
                 try { NativeControlPanelAdapter.install(this,loader,preferences); installed("Native adaptive control row"); }
                 catch (Throwable error) { installationFailure("Native adaptive control row", error); }
+                try { NativeDeviceCenterAdapter.installUi(this, loader, preferences); installed("Native Device Center battery"); }
+                catch (Throwable error) { installationFailure("Native Device Center battery", error); }
+            }
+            if (processName.equals(pkg+":core")) {
+                try { NativeDeviceCenterAdapter.installCore(this, loader, preferences); installed("Native Device Center fallback"); }
+                catch (Throwable error) { installationFailure("Native Device Center fallback", error); }
             }
             try { NativeSpatialControlAdapter.install(this,loader,preferences); installed("Native spatial control"); }
             catch (Throwable error) { installationFailure("Native spatial control", error); }

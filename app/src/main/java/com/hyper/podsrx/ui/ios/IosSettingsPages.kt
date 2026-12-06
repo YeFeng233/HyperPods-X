@@ -387,6 +387,7 @@ private fun LazyListScope.ModuleSettings(state: PodsState, onOverlay: () -> Unit
                                     SettingsToggle.NATIVE_POPUP -> DeviceRepository.setNativePopup(enabled)
                                     SettingsToggle.CONNECTION_POPUP -> DeviceRepository.setConnectionPopup(enabled)
                                     SettingsToggle.BATTERY_ALERTS -> DeviceRepository.setBatteryAlerts(enabled)
+                                    SettingsToggle.STATUS_BAR_BATTERY -> DeviceRepository.setStatusBarBattery(enabled)
                                     SettingsToggle.AUTO_CONNECT -> DeviceRepository.setAutoConnect(enabled)
                                 }
                             }
@@ -413,6 +414,8 @@ private fun LazyListScope.ModuleSettings(state: PodsState, onOverlay: () -> Unit
                                     enabled = !hostRestart.running, action = HostRestartCoordinator::restart)
                                 "overlayPermission" -> RowItem(SettingsCatalog.moduleLabel(key), action = onOverlay)
                                 "bluetoothSettings" -> RowItem(SettingsCatalog.moduleLabel(key), action = onSystemBluetooth)
+                                "statusBarBattery" -> ToggleRow(strings(R.string.status_bar_battery), "",
+                                    state.statusBarBattery, onChange = DeviceRepository::setStatusBarBattery)
                                 "externalBridge" -> ToggleRow(strings(R.string.external_bridge), strings(R.string.external_bridge_description),
                                     state.externalBridgeEnabled, onChange = DeviceRepository::setExternalBridgeEnabled)
                             }

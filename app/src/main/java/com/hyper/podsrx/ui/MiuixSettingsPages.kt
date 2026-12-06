@@ -288,6 +288,7 @@ private fun LazyListScope.moduleSettings(
                     SettingsToggle.NATIVE_POPUP -> DeviceRepository.setNativePopup(checked)
                     SettingsToggle.CONNECTION_POPUP -> DeviceRepository.setConnectionPopup(checked)
                     SettingsToggle.BATTERY_ALERTS -> DeviceRepository.setBatteryAlerts(checked)
+                    SettingsToggle.STATUS_BAR_BATTERY -> DeviceRepository.setStatusBarBattery(checked)
                     SettingsToggle.EAR_AUTOMATION -> DeviceRepository.setEarAutomation(checked)
                     SettingsToggle.AUTO_CONNECT -> DeviceRepository.setAutoConnect(checked)
                 }
@@ -318,6 +319,8 @@ private fun LazyListScope.moduleSettings(
                 }
                 "overlayPermission" -> RowItem(SettingsCatalog.moduleLabel(key), action = onOverlay)
                 "bluetoothSettings" -> RowItem(SettingsCatalog.moduleLabel(key), action = onSystemBluetooth)
+                "statusBarBattery" -> ToggleRow(strings(R.string.status_bar_battery), "",
+                    state.statusBarBattery, onChange = DeviceRepository::setStatusBarBattery)
                 "externalBridge" -> ToggleRow(strings(R.string.external_bridge), strings(R.string.external_bridge_description),
                     state.externalBridgeEnabled, onChange = DeviceRepository::setExternalBridgeEnabled)
                 "exportLogs" -> {
