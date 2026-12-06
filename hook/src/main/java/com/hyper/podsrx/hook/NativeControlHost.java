@@ -69,7 +69,15 @@ final class NativeControlHost {
             BluetoothDevice device;
             try { device = request.getParcelable(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class); }
             catch (RuntimeException malformed) { return chain.proceed(); }
-            if (device == null || !host.matches(device.getAddress())) return chain.proceed();
+            if (device == null) return chain.proceed();
+            if (!host.matches(device.getAddress())) {
+                if ("send_command".equals(action) && host.disconnectedTarget(device.getAddress())) {
+                    Bundle rejected = new Bundle(request);
+                    rejected.putInt("extra_command_state", 0);
+                    return rejected;
+                }
+                return chain.proceed();
+            }
             if (host.usesNative(device.getAddress()) && !"hyperpods_spatial".equals(key)) {
                 // The extra MiLink button uses HyperPods' command encoding on the shared socket.
                 boolean adaptive = "send_command".equals(action) && "air_anc".equals(key)
@@ -127,6 +135,14 @@ final class NativeControlHost {
             DiagnosticLog.i("HyperPods-X", "Native fusion target: " + state);
         }
         return matches;
+    }
+
+    private boolean disconnectedTarget(String address) {
+        return ReloadLifecycle.isActive() && NativeControlWire.isDisconnectedPresentationTarget(address,
+            preferences.getString("address", ""), preferences.getString("panel_model", ""),
+            preferences.getBoolean("enabled", false), preferences.getBoolean("native_connected", false),
+            preferences.getBoolean("panel_audio_route", false), preferences.getLong("panel_readback_until", 0),
+            preferences.getLong("panel_heartbeat", -1), SystemClock.elapsedRealtime());
     }
 
     private boolean usesNative(String address) {

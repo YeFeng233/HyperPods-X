@@ -14,8 +14,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.ImageView;
 import android.widget.TextView;
 import io.github.libxposed.api.XposedModule;
@@ -36,6 +38,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Extends the existing native selector with acknowledged adaptive control. */
 final class NativeControlPanelAdapter {
+    private static final float DISABLED_ALPHA = 0.3f;
     private static volatile NativeControlPanelAdapter installedAdapter;
     private static final Uri REPOSITORY = Uri.parse("content://com.android.bluetooth.ble.app.headsetdata.provider/airpodsRepository");
     private final SharedPreferences preferences;
@@ -51,6 +54,8 @@ final class NativeControlPanelAdapter {
     private final Class<?> detailType;
     private final Method updateState;
     private final Field headsetIcon;
+    private final Method synergySetState;
+    private final Object synergyDisableState;
     private String cardArtworkName;
     private Drawable.ConstantState cardArtwork;
     private final Field ancSection;
@@ -60,6 +65,8 @@ final class NativeControlPanelAdapter {
     private final Class<?> itemType;
     private final Set<View> details = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private final Map<ViewGroup, Panel> panels = Collections.synchronizedMap(new WeakHashMap<>());
+    private final Map<View, Object> synergyStates = Collections.synchronizedMap(new WeakHashMap<>());
+    private final ThreadLocal<Boolean> replayingSynergy = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable synchronize = this::synchronizePanels;
     private SharedPreferences.OnSharedPreferenceChangeListener listener;
@@ -144,6 +151,29 @@ final class NativeControlPanelAdapter {
         }
         updateState = state;
         headsetIcon = icon;
+        Method setState = null;
+        Object disable = null;
+        try {
+            Class<?> synergy = Class.forName("com.miui.circulate.world.sticker.ui.SynergyView", false, loader);
+            Method resolved = synergy.getMethod("setState", findSynergyStateType(synergy));
+            @SuppressWarnings({"unchecked", "rawtypes"})
+            Class<? extends Enum> enumType = (Class<? extends Enum>) resolved.getParameterTypes()[0];
+            disable = Enum.valueOf(enumType, "DISABLE");
+            setState = resolved;
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            DiagnosticLog.w("HyperPods-X", "Native SynergyView state hook unavailable", error);
+        }
+        synergySetState = setState;
+        synergyDisableState = disable;
+    }
+
+    private static Class<?> findSynergyStateType(Class<?> synergy) throws NoSuchMethodException {
+        for (Method candidate : synergy.getMethods()) {
+            if ("setState".equals(candidate.getName()) && candidate.getParameterCount() == 1 && candidate.getParameterTypes()[0].isEnum()) {
+                return candidate.getParameterTypes()[0];
+            }
+        }
+        throw new NoSuchMethodException(synergy.getName() + ".setState(Enum)");
     }
 
     private static Field onlyField(Class<?> owner, Class<?> type) throws ReflectiveOperationException {
@@ -207,6 +237,10 @@ final class NativeControlPanelAdapter {
         });
         module.hook(adapter.selectItem).intercept(chain -> {
             if (!adapter.active()) return chain.proceed();
+            if (chain.getThisObject() instanceof View card) {
+                View owner = adapter.enclosingDetail(card);
+                if (owner != null && adapter.isDisconnectedDetail(owner)) return null;
+            }
             Panel panel = adapter.panels.get(chain.getThisObject());
             if (panel != null) {
                 try {
@@ -226,8 +260,9 @@ final class NativeControlPanelAdapter {
         });
         module.hook(adapter.updateMode).intercept(chain -> {
             if (!adapter.active()) return chain.proceed();
+            View detail = null;
             try {
-                View detail = (View) adapter.sectionOwner.get(chain.getThisObject());
+                detail = (View) adapter.sectionOwner.get(chain.getThisObject());
                 if (adapter.refresh(detail)) {
                     // Both provider updates and optimistic click callbacks enter here.
                     // Native unknown-mode handling hides and rebuilds the section for
@@ -238,8 +273,52 @@ final class NativeControlPanelAdapter {
             catch (ReflectiveOperationException | RuntimeException error) {
                 DiagnosticLog.w("HyperPods-X", "Native adaptive panel adapter unavailable", error);
             }
-            return chain.proceed();
+            Object result = chain.proceed();
+            if (detail != null) {
+                try { adapter.applyControlAvailability(detail); }
+                catch (ReflectiveOperationException | RuntimeException error) {
+                    DiagnosticLog.w("HyperPods-X", "Native disconnected controls update unavailable", error);
+                }
+            }
+            return result;
         });
+        if (adapter.synergySetState != null && adapter.synergyDisableState != null) {
+            module.hook(adapter.synergySetState).intercept(chain -> {
+                if (!adapter.active() || Boolean.TRUE.equals(adapter.replayingSynergy.get())) return chain.proceed();
+                Object requested = chain.getArg(0);
+                View view = (View) chain.getThisObject();
+                if (requested != null && requested != adapter.synergyDisableState) adapter.synergyStates.put(view, requested);
+                View detail = adapter.enclosingDetail(view);
+                if (detail != null) {
+                    try {
+                        if (adapter.isDisconnectedDetail(detail)) {
+                            view.setEnabled(false);
+                            view.setClickable(false);
+                            return chain.proceed(new Object[] {adapter.synergyDisableState});
+                        }
+                        if (adapter.isBoundConnectedDetail(detail)) {
+                            view.setEnabled(true);
+                            view.setClickable(true);
+                        }
+                    } catch (ReflectiveOperationException | RuntimeException ignored) {}
+                }
+                return chain.proceed();
+            });
+        }
+        try {
+            Method dispatchKey = adapter.detailType.getMethod("dispatchKeyEvent", KeyEvent.class);
+            module.hook(dispatchKey).intercept(chain -> {
+                if (adapter.active() && chain.getArg(0) instanceof KeyEvent event &&
+                    (event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP || event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+                    try {
+                        if (adapter.isDisconnectedDetail((View) chain.getThisObject())) return false;
+                    } catch (ReflectiveOperationException | RuntimeException ignored) {}
+                }
+                return chain.proceed();
+            });
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            DiagnosticLog.w("HyperPods-X", "Native volume key guard unavailable", error);
+        }
         adapter.listen();
         installedAdapter = adapter;
         // Package lifecycle callbacks are not replayed by libxposed after reload.
@@ -254,7 +333,7 @@ final class NativeControlPanelAdapter {
             if (key == null || "panel_anc".equals(key) || "panel_anc_pending".equals(key) ||
                 "panel_anc_available".equals(key) || "native_connected".equals(key) ||
                 "panel_readback_until".equals(key) || "panel_audio_route".equals(key) ||
-                "panel_model".equals(key) || "address".equals(key)) {
+                "panel_model".equals(key) || "address".equals(key) || "enabled".equals(key)) {
                 scheduleSynchronize();
             }
         };
@@ -370,6 +449,7 @@ final class NativeControlPanelAdapter {
             if (panel != null) panel.arrange(card, false);
             if (panel != null) panel.lastMode = 0;
             if (panel != null && panel.adaptive.get() != null) panel.adaptive.get().setVisibility(View.GONE);
+            applyControlAvailability(detail);
             return false;
         }
         boolean layoutChanged = panel == null || card.getVisibility() != View.VISIBLE || title.getVisibility() != View.VISIBLE;
@@ -411,10 +491,7 @@ final class NativeControlPanelAdapter {
         }
         boolean enabled = preferences.getBoolean("native_connected", false) &&
             preferences.getLong("panel_readback_until", 0) == 0 && !preferences.getBoolean("panel_anc_pending", false);
-        for (int i = 0; i < card.getChildCount(); i++) {
-            View item = card.getChildAt(i);
-            if (item.isEnabled() != enabled) item.setEnabled(enabled);
-        }
+        applyControlAvailability(detail, false, enabled);
         if (layoutChanged) {
             card.setVisibility(View.VISIBLE);
             title.setVisibility(View.VISIBLE);
@@ -586,6 +663,117 @@ final class NativeControlPanelAdapter {
             }
             panels.clear();
         }
+        synergyStates.clear();
         details.clear();
+    }
+
+    private View enclosingDetail(View view) {
+        ViewParent parent = view == null ? null : view.getParent();
+        for (int depth = 0; parent != null && depth < 8; depth++, parent = parent.getParent()) {
+            if (detailType.isInstance(parent)) return (View) parent;
+        }
+        return null;
+    }
+
+    private String detailAddress(View detail) throws ReflectiveOperationException {
+        Object info = detail == null ? null : deviceInfo.invoke(detail);
+        return info == null ? null : (String) address.get(info);
+    }
+
+    private boolean isDisconnectedDetail(View detail) throws ReflectiveOperationException {
+        if (!active()) return false;
+        return NativeControlWire.isDisconnectedPresentationTarget(detailAddress(detail),
+            preferences.getString("address", ""), preferences.getString("panel_model", ""),
+            preferences.getBoolean("enabled", false), preferences.getBoolean("native_connected", false),
+            preferences.getBoolean("panel_audio_route", false), preferences.getLong("panel_readback_until", 0),
+            preferences.getLong("panel_heartbeat", -1), SystemClock.elapsedRealtime());
+    }
+
+    private boolean isBoundConnectedDetail(View detail) throws ReflectiveOperationException {
+        if (!active()) return false;
+        String target = detailAddress(detail);
+        String bound = preferences.getString("address", "");
+        return target != null && bound != null && !bound.isEmpty() && target.equalsIgnoreCase(bound) &&
+            preferences.getBoolean("enabled", false) && preferences.getBoolean("native_connected", false);
+    }
+
+    private void applyControlAvailability(View detail) throws ReflectiveOperationException {
+        if (isDisconnectedDetail(detail)) applyControlAvailability(detail, true, false);
+        else if (isBoundConnectedDetail(detail)) applyControlAvailability(detail, false, true);
+    }
+
+    private void applyControlAvailability(View detail, boolean disconnected, boolean ancEnabled) {
+        Context context = detail.getContext();
+        String pkg = context.getPackageName();
+        applySelectCardAvailability(detail, "anc_select_card", pkg, !disconnected && ancEnabled, !disconnected, disconnected);
+        applySelectCardAvailability(detail, "mi_audio_effect_select_card", pkg, !disconnected, !disconnected, disconnected);
+        applySynergyAvailability(detail, "audio_effect_view", pkg, disconnected);
+        applySynergyAvailability(detail, "mi_audio_ringing_view", pkg, disconnected);
+        applyVolumeAvailability(detail, pkg, disconnected);
+    }
+
+    private void applySelectCardAvailability(View detail, String idName, String pkg, boolean enabled, boolean clickable, boolean disconnected) {
+        int cardId = detail.getResources().getIdentifier(idName, "id", pkg);
+        if (cardId == 0 || !(detail.findViewById(cardId) instanceof ViewGroup card)) return;
+        float alpha = disconnected ? DISABLED_ALPHA : 1.0f;
+        for (int i = 0; i < card.getChildCount(); i++) {
+            View item = card.getChildAt(i);
+            if (disconnected && item.isSelected()) item.setSelected(false);
+            if (item.isEnabled() != enabled) item.setEnabled(enabled);
+            if (item.isClickable() != clickable) item.setClickable(clickable);
+            setItemAlpha(item, contextPkg(card), alpha);
+        }
+    }
+
+    private static String contextPkg(View view) {
+        return view.getContext().getPackageName();
+    }
+
+    private static void setItemAlpha(View item, String pkg, float alpha) {
+        int iconId = item.getResources().getIdentifier("tools_icon", "id", pkg);
+        int textId = item.getResources().getIdentifier("tools_text", "id", pkg);
+        View icon = iconId == 0 ? null : item.findViewById(iconId);
+        View text = textId == 0 ? null : item.findViewById(textId);
+        if (icon != null || text != null) {
+            if (icon != null && icon.getAlpha() != alpha) icon.setAlpha(alpha);
+            if (text != null && text.getAlpha() != alpha) text.setAlpha(alpha);
+            if (item.getAlpha() != 1.0f) item.setAlpha(1.0f);
+        } else if (item.getAlpha() != alpha) {
+            item.setAlpha(alpha);
+        }
+    }
+
+    private void applySynergyAvailability(View detail, String idName, String pkg, boolean disconnected) {
+        int id = detail.getResources().getIdentifier(idName, "id", pkg);
+        View synergy = id == 0 ? null : detail.findViewById(id);
+        if (synergy == null) return;
+        synergy.setEnabled(!disconnected);
+        synergy.setClickable(!disconnected);
+        if (synergySetState == null || synergyDisableState == null) return;
+        Object targetState = disconnected ? synergyDisableState : synergyStates.get(synergy);
+        if (targetState == null) return;
+        replayingSynergy.set(Boolean.TRUE);
+        try { synergySetState.invoke(synergy, targetState); }
+        catch (ReflectiveOperationException | RuntimeException error) {
+            DiagnosticLog.w("HyperPods-X", "Native SynergyView availability update unavailable", error);
+        } finally {
+            replayingSynergy.set(Boolean.FALSE);
+        }
+    }
+
+    private static void applyVolumeAvailability(View detail, String pkg, boolean disconnected) {
+        int sliderId = detail.getResources().getIdentifier("volume_row_sliderr", "id", pkg);
+        View slider = sliderId == 0 ? null : detail.findViewById(sliderId);
+        float alpha = disconnected ? DISABLED_ALPHA : 1.0f;
+        if (slider != null) {
+            slider.setEnabled(!disconnected);
+            slider.setClickable(!disconnected);
+            if (slider.getAlpha() != alpha) slider.setAlpha(alpha);
+        }
+        for (String name : new String[] {"volume_icon", "volume_title"}) {
+            int viewId = detail.getResources().getIdentifier(name, "id", pkg);
+            View part = viewId == 0 ? null : detail.findViewById(viewId);
+            if (part != null && part.getAlpha() != alpha) part.setAlpha(alpha);
+        }
     }
 }

@@ -22,6 +22,14 @@ public final class NativeControlWire {
         return isCurrentTarget(target, bound, model, enabled, connected || refreshing, heartbeat, now);
     }
 
+    /** True when the bound headset is disconnected and must show disabled controls instead of active ones. */
+    public static boolean isDisconnectedPresentationTarget(String target, String bound, String model,
+            boolean enabled, boolean connected, boolean audioRoute, long readbackUntil, long heartbeat, long now) {
+        return target != null && bound != null && !bound.isEmpty() && enabled &&
+            target.equalsIgnoreCase(bound) && !connected &&
+            !isPresentationTarget(target, bound, model, enabled, false, audioRoute, readbackUntil, heartbeat, now);
+    }
+
     /** True when the bound headset has any valid battery reading (including BLE-only while docked). */
     public static boolean isBatteryTarget(String target, String bound, boolean enabled,
             int left, int right, int box) {

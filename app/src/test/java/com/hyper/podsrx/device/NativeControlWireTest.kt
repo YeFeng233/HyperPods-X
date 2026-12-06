@@ -58,4 +58,18 @@ class NativeControlWireTest {
         assertFalse(presentation(heartbeat = 2001))
         assertFalse(presentation(now = 32_000, until = 33_000))
     }
+
+    private fun disconnected(target: String? = bound, model: String = "", enabled: Boolean = true,
+        connected: Boolean = false, route: Boolean = false, until: Long = 0,
+        heartbeat: Long = -1, now: Long = 2000) =
+        NativeControlWire.isDisconnectedPresentationTarget(target, bound, model, enabled, connected, route, until, heartbeat, now)
+
+    @Test fun disconnectedBoundDeviceDisablesControlsEvenWithoutModelOrFreshHeartbeat() {
+        assertTrue(disconnected())
+        assertTrue(disconnected(target = bound.lowercase(), model = "A3065", now = 40_000))
+        assertFalse(disconnected(enabled = false))
+        assertFalse(disconnected(connected = true))
+        assertFalse(disconnected(target = "AA:BB:CC:DD:EE:02"))
+        assertFalse(disconnected(model = "A3065", route = true, until = 6000, heartbeat = 1000, now = 2000))
+    }
 }
