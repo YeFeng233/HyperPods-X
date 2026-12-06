@@ -72,4 +72,14 @@ class NativeControlWireTest {
         assertFalse(disconnected(target = "AA:BB:CC:DD:EE:02"))
         assertFalse(disconnected(model = "A3065", route = true, until = 6000, heartbeat = 1000, now = 2000))
     }
+
+    @Test fun boundDeviceOpensModuleSettingsRegardlessOfConnectionState() {
+        assertTrue(NativeControlWire.isSettingsTarget(bound, bound, true))
+        assertTrue(NativeControlWire.isSettingsTarget(bound.lowercase(), bound, true))
+        assertFalse(NativeControlWire.isSettingsTarget(bound, bound, false))
+        assertFalse(NativeControlWire.isSettingsTarget("AA:BB:CC:DD:EE:02", bound, true))
+        assertFalse(NativeControlWire.isSettingsTarget(null, bound, true))
+        assertFalse(NativeControlWire.isSettingsTarget(bound, "", true))
+        assertFalse(NativeControlWire.isSettingsTarget(bound, null, true))
+    }
 }

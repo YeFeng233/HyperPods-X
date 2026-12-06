@@ -30,6 +30,12 @@ public final class NativeControlWire {
             !isPresentationTarget(target, bound, model, enabled, false, audioRoute, readbackUntil, heartbeat, now);
     }
 
+    /** True when the bound headset settings entry should open the module's page. */
+    public static boolean isSettingsTarget(String target, String bound, boolean enabled) {
+        return target != null && bound != null && !bound.isEmpty() && enabled &&
+            target.equalsIgnoreCase(bound);
+    }
+
     /** True when the bound headset has any valid battery reading (including BLE-only while docked). */
     public static boolean isBatteryTarget(String target, String bound, boolean enabled,
             int left, int right, int box) {
