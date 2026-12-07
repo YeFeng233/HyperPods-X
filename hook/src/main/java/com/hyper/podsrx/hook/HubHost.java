@@ -35,6 +35,7 @@ import com.hyper.podsrx.protocol.BatteryAlert;
 import com.hyper.podsrx.protocol.BatteryAlerts;
 import com.hyper.podsrx.protocol.BatteryLedger;
 import com.hyper.podsrx.protocol.CaseThrottle;
+import com.hyper.podsrx.protocol.Event;
 import com.hyper.podsrx.protocol.Proximity;
 import com.hyper.podsrx.protocol.Reading;
 import java.lang.reflect.Method;
@@ -85,6 +86,8 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     private NativeAacpHost nativeAacp;
     private SpatialBridgeClient spatialClient;
     private HostControlSession controlSession;
+    private HostEarDetection earDetection;
+    private HostConversation conversation;
     private Object airCoreManager;
     private Method airCoreRetry;
 
@@ -166,6 +169,8 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             DiagnosticLog.w(TAG, "Native AACP bridge unavailable", error);
         }
         host.spatialClient = SpatialBridgeClient.install(context);
+        host.earDetection = new HostEarDetection(context, preferences, ignored -> host.publish());
+        host.conversation = new HostConversation(context, preferences, ignored -> host.publish());
         host.controlSession = new HostControlSession(context, preferences, host.nativeAacp, host.spatialClient,
             new HostControlSession.Listener() {
                 @Override public void onStateChanged() {
@@ -220,8 +225,28 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                             host.retryAirCore();
                         }
                     }
+                    if (host.earDetection != null) host.earDetection.onConnectionChanged(host.address, connected);
+                    if (host.conversation != null) host.conversation.onConnectionChanged(host.address, connected);
                     host.sight();
                     host.refreshControlFromSession();
+                }
+
+                @Override public void onWearing(String addr, Event.Wearing wearing) {
+                    if (host.earDetection != null) host.earDetection.onWearing(addr, wearing);
+                    if (host.conversation != null) host.conversation.onWearing(wearing);
+                }
+
+                @Override public void onConversationEvent(Event.Conversation conv) {
+                    if (host.conversation != null) host.conversation.onConversationEvent(conv);
+                }
+
+                @Override public void onControlSetting(int id, int[] values, boolean pending) {
+                    if (host.conversation != null && id == 0x28) {
+                        if (pending && values != null && values.length > 0) {
+                            host.conversation.onControlRequested(id, values[0]);
+                        }
+                        host.conversation.onControlSetting(id, values, pending);
+                    }
                 }
             });
         if (host.nativeAacp != null) {
@@ -684,9 +709,11 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             Boolean open = lid.open();
             int lidState = open == null ? HubBundles.LID_UNKNOWN : open ? HubBundles.LID_OPEN : HubBundles.LID_CLOSED;
             int model = product >= 0 ? product : preferences.getInt("panel_product", -1);
+            int earCode = earDetection == null ? 0 : earDetection.statusCode();
+            int convCode = conversation == null ? 0 : conversation.statusCode();
             next = new HubBundles.State(address, ledger.getReadings(), lidState, model, control, callback != null, replace,
                 scan.mode(), parser.broadcasts, parser.trusted, parser.candidates, parser.matches,
-                started, lastHeardAt, isSmartRoutingEnabled());
+                started, lastHeardAt, isSmartRoutingEnabled(), "", earCode, convCode, 0, false, 0, false, 0);
             state = next;
         }
         if (Looper.myLooper() == Looper.getMainLooper()) scheduleNotify();
@@ -985,6 +1012,8 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                 return HubWire.OK;
             case HubWire.SYNC_CONFIG:
                 if (controlSession != null) controlSession.syncConfig();
+                if (earDetection != null) earDetection.onConfigChanged();
+                if (conversation != null) conversation.onConfigChanged();
                 publish();
                 return HubWire.OK;
             case HubWire.UNBIND_DEVICE:

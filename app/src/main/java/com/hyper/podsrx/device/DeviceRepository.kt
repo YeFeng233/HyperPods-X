@@ -36,6 +36,49 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 
+data class ConversationState(
+    val description: UiText = text(R.string.conversation_experimental_wait),
+    val mode: String = "tracks",
+    val active: Boolean = false,
+    val ducking: Boolean = false,
+    val events: Long = 0,
+    val wirePackets: Long = 0,
+    val audioSource: Int = -1,
+    val starts: Long = 0,
+    val ends: Long = 0,
+    val subtype: Int = -1,
+    val rawStatus: Int = -1,
+    val eventTime: Long = 0,
+    val session: Long = 0,
+    val mediaRequests: Long = 0,
+    val mediaReleases: Long = 0,
+    val players: Int = 0,
+    val mediaPhase: String = "idle",
+    val mediaStatus: String = "",
+    val mediaSession: Long = 0,
+    val playbackStopsWhileHeld: Long = 0,
+    val eventReceivedAt: Long = 0,
+    val eventQueueLatencyMs: Long = -1,
+    val startSubmitLatencyMs: Long = -1,
+    val startAckLatencyMs: Long = -1,
+    val stopSubmitLatencyMs: Long = -1,
+    val stopAckLatencyMs: Long = -1,
+    val stopTimingSource: String = ""
+) {
+    fun diagnostic(strings: Strings) = JSONObject().put("description", description.resolve(strings)).put("mode", mode)
+        .put("active", active).put("ducking", ducking).put("events", events)
+        .put("wirePackets", wirePackets).put("audioSource", audioSource)
+        .put("starts", starts).put("ends", ends).put("subtype", subtype).put("rawStatus", rawStatus)
+        .put("eventTime", eventTime).put("session", session)
+        .put("mediaRequests", mediaRequests).put("mediaReleases", mediaReleases).put("players", players)
+        .put("mediaPhase", mediaPhase).put("mediaStatus", mediaStatus).put("mediaSession", mediaSession)
+        .put("playbackStopsWhileHeld", playbackStopsWhileHeld)
+        .put("eventReceivedAt", eventReceivedAt).put("eventQueueLatencyMs", eventQueueLatencyMs)
+        .put("startSubmitLatencyMs", startSubmitLatencyMs).put("startAckLatencyMs", startAckLatencyMs)
+        .put("stopSubmitLatencyMs", stopSubmitLatencyMs).put("stopAckLatencyMs", stopAckLatencyMs)
+        .put("stopTimingSource", stopTimingSource)
+}
+
 data class PodsState(
     val name: String = "AirPods", val address: String = "", val model: String = "", val firmware: String = "",
     val status: UiText = text(R.string.ready_to_connect), val connected: Boolean = false, val running: Boolean = false,
@@ -270,7 +313,7 @@ object DeviceRepository {
     fun setEarAutomation(enabled:Boolean) {
         app.getSharedPreferences("app",0).edit().putBoolean("earAutomation",enabled).apply(); update{it.copy(earAutomation=enabled)}
         FrameworkBridge.publish()
-        PodsService.earAutomationChanged()
+        PodsService.syncConfig()
     }
     /** Merges by the rules shared with the Bluetooth host; see [BatteryLedger.merged]. */
     fun batteries(values:List<Battery>, precise:Boolean, control:Boolean=false) {
@@ -304,6 +347,24 @@ object DeviceRepository {
                 h.control.connected -> text(R.string.reading_earbud_state)
                 else -> text(R.string.waiting_earbuds)
             }
+            val nextEarStatus = when (h.earStatusCode) {
+                0 -> text(R.string.ear_detection_disabled)
+                1 -> text(R.string.waiting_control_connection)
+                2 -> text(R.string.waiting_wearing_report)
+                3 -> text(R.string.no_media_control_during_calls)
+                4 -> text(R.string.switch_media_to_airpods)
+                5 -> text(R.string.ear_detection_ready)
+                else -> s.earDetectionStatus
+            }
+            val nextConv = when (h.conversationCode) {
+                0 -> s.conversation.copy(description = text(R.string.waiting_control_connection), active = false, ducking = false)
+                1 -> s.conversation.copy(description = text(R.string.conversation_disabled), active = false, ducking = false)
+                2 -> s.conversation.copy(description = text(R.string.conversation_wait_real_event), active = false, ducking = false)
+                3 -> s.conversation.copy(description = text(R.string.speaking), active = true, ducking = true)
+                4 -> s.conversation.copy(description = text(R.string.waiting_media_playback), active = false, ducking = false)
+                5 -> s.conversation.copy(description = text(R.string.media_restore_unconfirmed), active = false, ducking = false)
+                else -> s.conversation
+            }
             s.copy(
                 hub=h,
                 batteries=if(bound)readings else s.batteries,
@@ -319,6 +380,8 @@ object DeviceRepository {
                 pending=nextPending,
                 controlRefreshUntil=if (bound) h.control.refreshUntil else s.controlRefreshUntil,
                 status=nextStatus,
+                earDetectionStatus=if (bound) nextEarStatus else s.earDetectionStatus,
+                conversation=if (bound) nextConv else s.conversation,
             )
         }
         if(h.product>=0)product(h.product)

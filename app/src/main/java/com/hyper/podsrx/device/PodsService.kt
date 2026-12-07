@@ -54,7 +54,7 @@ class PodsService: Service() {
         fun spatialCalibrate(){instance?.spatial?.calibrate()}
         fun spatialRecenter(){instance?.spatial?.recenter()}
         fun spatialMode(mode:SpatialMode){instance?.spatial?.selectMode(mode)?:DeviceRepository.message(R.string.connect_earbuds_first)}
-        fun earAutomationChanged(){instance?.earDetection?.preferenceChanged()}
+        fun syncConfig(){instance?.hubClient?.syncConfig()}
         fun smartRoutingTakeOver(reverse: Boolean = false){instance?.smartRouting?.takeOver(manual = true, reverse = reverse)}
         fun previewSmartRoutingIsland(peerName: String? = "iPhone", dismiss: Boolean = false) {
             val hub = instance?.hubClient ?: return
@@ -121,8 +121,6 @@ class PodsService: Service() {
     private var receiverRegistered=false
     private lateinit var popup:PopupController
     private lateinit var spatial:SpatialAudio
-    private lateinit var earDetection:EarDetectionController
-    private lateinit var conversation:ConversationController
     private lateinit var smartRouting:SmartRoutingController
     private lateinit var hubClient:HubClient
     private val systemReceiver=object:BroadcastReceiver() {
@@ -178,8 +176,6 @@ class PodsService: Service() {
             onAacpPacket = ::onHostAacpPacket,
         )
         popup=PopupController(this){preview,island,onResult->hubClient.requestPopup(preview,island,onResult)}
-        earDetection=EarDetectionController(this)
-        conversation=ConversationController(this)
         updateNotificationChannels()
         startForeground(10,notification(strings(R.string.connecting_airpods)))
         DeviceRepository.update{it.copy(running=true,message="",messageCode=0,messageControl=null,messageText=text(""))}
@@ -201,12 +197,9 @@ class PodsService: Service() {
             var wasConnected = false
             DeviceRepository.state.map { it.connected }.distinctUntilChanged().collect { nowConnected ->
                 if (nowConnected && !wasConnected) {
-                    conversation.connected()
                     smartRouting.onControlOpened()
                     spatial.controlOpened(false)
                 } else if (!nowConnected && wasConnected) {
-                    conversation.disconnected()
-                    earDetection.disconnected()
                     smartRouting.disconnected()
                     spatial.disconnected(false)
                 }
@@ -265,7 +258,6 @@ class PodsService: Service() {
             }
             is Event.Control -> {
                 DeviceRepository.rememberControl(event.id, event.value)
-                if(event.id==0x28)conversation.configured()
                 smartRouting.onControl(event)
             }
             is Event.Equalizer -> Unit
@@ -287,10 +279,8 @@ class PodsService: Service() {
             }
             is Event.Wearing -> {
                 spatial.wearing(event)
-                earDetection.wearing(event,DeviceRepository.state.value.address)
-                conversation.wearing(event)
             }
-            is Event.Conversation -> { conversation.event(event); return }
+            is Event.Conversation -> return
             is Event.AudioSource -> {
                 DeviceRepository.update{it.copy(conversation=it.conversation.copy(audioSource=event.state))}
                 DeviceRepository.log(strings(R.string.earbud_audio_source, event.state))
@@ -317,8 +307,6 @@ class PodsService: Service() {
         if (::hubClient.isInitialized) hubClient.close()
         lidHandler.removeCallbacksAndMessages(null)
         spatial.close()
-        conversation.close()
-        earDetection.close()
         smartRouting.close()
         scope.cancel()
         popup.close();if(receiverRegistered)unregisterReceiver(systemReceiver)

@@ -69,6 +69,9 @@ final class HostControlSession {
         void onHostMessage(int code, String arg);
         void onRawPacket(long session, String address, byte[] packet);
         void onConnectionChanged(boolean connected, boolean forReadback);
+        void onWearing(String address, Event.Wearing wearing);
+        void onConversationEvent(Event.Conversation conversation);
+        void onControlSetting(int id, int[] values, boolean pending);
     }
 
     private final Context context;
@@ -390,6 +393,9 @@ final class HostControlSession {
         ControlCommands.Admission admission = commands.enqueue(id, values, view);
         if (admission instanceof ControlCommands.Admission.Accepted accepted) {
             ControlCommands.Command cmd = accepted.getCommand();
+            if (cmd.getId() == 0x28 && rawValues.length > 0) {
+                listener.onControlSetting(0x28, rawValues, true);
+            }
             ioHandler.post(() -> sendCommand(cmd));
             return true;
         }
@@ -858,6 +864,11 @@ final class HostControlSession {
                 }
             }
             commands.onControl(id, ctrl.getValue());
+            boolean pendingNow;
+            synchronized (stateLock) {
+                pendingNow = pendingIds.contains(id);
+            }
+            listener.onControlSetting(id, values, pendingNow);
             flushDeferredControlIfReady();
             listener.onStateChanged();
             return true;
@@ -886,7 +897,13 @@ final class HostControlSession {
             synchronized (stateLock) {
                 wearCount = wear.getInEarCount();
             }
+            listener.onWearing(address, wear);
             listener.onStateChanged();
+            return false;
+        }
+
+        if (event instanceof Event.Conversation conv) {
+            listener.onConversationEvent(conv);
             return false;
         }
 
