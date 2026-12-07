@@ -51,6 +51,10 @@ class PodsService: Service() {
         fun spatialMode(mode:SpatialMode){instance?.spatial?.selectMode(mode)?:DeviceRepository.message(R.string.connect_earbuds_first)}
         fun earAutomationChanged(){instance?.earDetection?.preferenceChanged()}
         fun smartRoutingTakeOver(reverse: Boolean = false){instance?.smartRouting?.takeOver(manual = true, reverse = reverse)}
+        fun previewSmartRoutingIsland(peerName: String? = "iPhone", dismiss: Boolean = false) {
+            val hub = instance?.hubClient ?: return
+            if (dismiss) hub.dismissSmartRoutingIsland() else hub.showSmartRoutingIsland(peerName)
+        }
         fun reconnect() {instance?.control?.reconnectNow()?:DeviceRepository.start()}
         fun setCallControl(flipped:Boolean) {
             val current=DeviceRepository.state.value.controls[0x24]?:return
@@ -174,6 +178,14 @@ class PodsService: Service() {
             onAudioActivity = { musicActive, enteringCall ->
                 if (::smartRouting.isInitialized) smartRouting.onHostAudioActivity(musicActive, enteringCall)
             },
+            onSmartRoutingReverse = {
+                lidHandler.post {
+                    if (::smartRouting.isInitialized) {
+                        DeviceRepository.log("SmartRouting island reverse button tapped")
+                        smartRouting.takeOver(manual = true, reverse = true)
+                    }
+                }
+            },
         )
         popup=PopupController(this){preview,island,onResult->hubClient.requestPopup(preview,island,onResult)}
         earDetection=EarDetectionController(this)
@@ -186,7 +198,9 @@ class PodsService: Service() {
             usesNativeControl={control.usesNativeSocket})
         smartRouting=SmartRoutingController(this,scope,write={packet->control.write(packet)},
             setAudioRoute={connect->spatial.setAudioRoute(connect)},
-            isAudioConnected={isAudioRouteConnected()})
+            isAudioConnected={isAudioRouteConnected()},
+            showYieldIsland={peerName->hubClient.showSmartRoutingIsland(peerName)},
+            dismissYieldIsland={hubClient.dismissSmartRoutingIsland()})
         spatial.start()
         registerReceiver(systemReceiver,IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply{
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED);addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)

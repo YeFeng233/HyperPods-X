@@ -231,4 +231,17 @@ public class HubBundlesTest {
         assertFalse(NativeControlWire.isBatteryTarget(bound, bound, false, 80, 80, 80));
         assertFalse(NativeControlWire.isBatteryTarget("11:22:33:44:55:66", bound, true, 80, 80, 80));
     }
+
+    @Test public void smartRoutingIslandSurvivesTheTrip() {
+        HubBundles.SmartRoutingIsland show = new HubBundles.SmartRoutingIsland(true, "iPhone", 7500L);
+        HubBundles.SmartRoutingIsland read = HubBundles.SmartRoutingIsland.from(parcel(show.toBundle()));
+        assertTrue(read.show());
+        assertEquals("iPhone", read.peerName());
+        assertEquals(7500L, read.timeoutMs());
+
+        HubBundles.SmartRoutingIsland fallback = HubBundles.SmartRoutingIsland.from(new Bundle());
+        assertFalse(fallback.show());
+        assertEquals("", fallback.peerName());
+        assertEquals(HubBundles.SmartRoutingIsland.DEFAULT_TIMEOUT_MS, fallback.timeoutMs());
+    }
 }

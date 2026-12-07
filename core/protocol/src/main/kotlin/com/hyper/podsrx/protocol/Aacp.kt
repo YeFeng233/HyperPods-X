@@ -179,8 +179,9 @@ object Aacp {
     private fun decodeSmartRouting(packet: ByteArray): Event.SmartRouting? {
         if (packet.size < 14) return null
         val senderMac = formatMac(packet, 6, reversed = true)
-        val text = packet.copyOfRange(14, packet.size).toString(Charsets.ISO_8859_1)
-        val hint = when {
+        val payload = packet.copyOfRange(14, packet.size)
+        val text = payload.toString(Charsets.ISO_8859_1)
+        val hint = extractOpackBtName(payload) ?: when {
             "iPad" in text -> "iPad"
             "Mac" in text -> "Mac"
             "iPhone" in text -> "iPhone"
@@ -195,6 +196,40 @@ object Aacp {
             showNearbyUi = "ShowNearbyUI" in text,
             deviceHint = hint,
         )
+    }
+
+    /** Extracts a UTF-8 OPACK string value following the 0x46 "btName" key, if present. */
+    private fun extractOpackBtName(payload: ByteArray): String? {
+        val key = byteArrayOf(0x46, 'b'.code.toByte(), 't'.code.toByte(), 'N'.code.toByte(), 'a'.code.toByte(), 'm'.code.toByte(), 'e'.code.toByte())
+        outer@ for (i in 0..(payload.size - key.size - 1)) {
+            for (j in key.indices) {
+                if (payload[i + j] != key[j]) continue@outer
+            }
+            val pos = i + key.size
+            val tag = payload[pos].toInt() and 0xFF
+            val start: Int
+            val len: Int
+            when {
+                tag in 0x41..0x5F -> {
+                    start = pos + 1
+                    len = tag - 0x40
+                }
+                tag == 0x61 && pos + 1 < payload.size -> {
+                    start = pos + 2
+                    len = payload[pos + 1].toInt() and 0xFF
+                }
+                else -> continue@outer
+            }
+            if (len !in 1..64 || start + len > payload.size) continue@outer
+            val raw = payload.copyOfRange(start, start + len).toString(Charsets.UTF_8)
+            val cleaned = buildString(raw.length) {
+                for (ch in raw) {
+                    if (ch >= ' ' && ch != '\u007F') append(ch)
+                }
+            }.trim()
+            if (cleaned.isNotEmpty()) return cleaned
+        }
+        return null
     }
 
     private fun formatMac(packet: ByteArray, offset: Int, reversed: Boolean): String {

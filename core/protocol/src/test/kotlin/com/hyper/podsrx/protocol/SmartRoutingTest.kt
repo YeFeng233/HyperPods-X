@@ -225,4 +225,51 @@ class SmartRoutingTest {
         assertEquals(false, policy.snapshot(selfMac).ownsConnection)
         assertTrue(policy.snapshot(selfMac).yieldedToPeer)
     }
+
+    @Test
+    fun decodesOpackBtNameFromSmartRoutingPayload() {
+        val opackName = "iPhone 16 Pro"
+        val payload = byteArrayOf(0x01, 0xE5.toByte(), 0x46) +
+            "btName".toByteArray(Charsets.UTF_8) +
+            byteArrayOf((0x40 + opackName.length).toByte()) +
+            opackName.toByteArray(Charsets.UTF_8) +
+            byteArrayOf(0x52) +
+            "SmartRoutingKeyShowNearbyUI".toByteArray(Charsets.UTF_8)
+        val packet = Aacp.header + byteArrayOf(
+            0x11, 0x00,
+            0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
+            (payload.size and 0xFF).toByte(),
+            ((payload.size ushr 8) and 0xFF).toByte(),
+        ) + payload
+        val event = Aacp.decode(packet) as? Event.SmartRouting
+        assertNotNull(event)
+        assertEquals(opackName, event!!.deviceHint)
+        assertTrue(event.showNearbyUi)
+    }
+
+    @Test
+    fun yieldBannerDeduplicatesUpgradesPeerNameAndSuppressesReverse() {
+        val banner = SmartRoutingYieldBanner(dedupWindowMs = 2_500L)
+
+        // First yield without peer hint shows generic island
+        assertEquals(SmartRoutingBannerEffect.Show(null), banner.onYield(null, reversed = false, nowMs = 1_000L))
+
+        // Duplicate empty yield within window is ignored
+        assertEquals(SmartRoutingBannerEffect.None, banner.onYield(null, reversed = false, nowMs = 1_200L))
+
+        // Follow-up packet with concrete peer name upgrades active island
+        assertEquals(SmartRoutingBannerEffect.Show("iPhone"), banner.onYield("iPhone", reversed = false, nowMs = 1_400L))
+
+        // Same peer within window is deduplicated
+        assertEquals(SmartRoutingBannerEffect.None, banner.onYield("iPhone", reversed = false, nowMs = 2_000L))
+
+        // Reverse-triggered yield dismisses instead of showing undo loop
+        assertEquals(SmartRoutingBannerEffect.Dismiss, banner.onYield("iPhone", reversed = true, nowMs = 2_100L))
+        assertEquals(SmartRoutingBannerEffect.None, banner.onYield("iPhone", reversed = true, nowMs = 2_200L))
+
+        // New yield shows again and reclaim dismisses once
+        assertEquals(SmartRoutingBannerEffect.Show("MacBook"), banner.onYield("MacBook", reversed = false, nowMs = 5_000L))
+        assertEquals(SmartRoutingBannerEffect.Dismiss, banner.onReclaimedOrDisconnected())
+        assertEquals(SmartRoutingBannerEffect.None, banner.onReclaimedOrDisconnected())
+    }
 }

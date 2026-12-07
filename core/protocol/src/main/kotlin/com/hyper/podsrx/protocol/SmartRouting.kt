@@ -368,3 +368,54 @@ class SmartRoutingPolicy {
         )
     }
 }
+
+sealed interface SmartRoutingBannerEffect {
+    data class Show(val peerHint: String?) : SmartRoutingBannerEffect
+    data object Dismiss : SmartRoutingBannerEffect
+    data object None : SmartRoutingBannerEffect
+}
+
+/**
+ * Pure state tracker for the Smart Routing yield island.
+ * Suppresses reverse-triggered yields to prevent ping-pong loops, deduplicates rapid
+ * multi-packet notifications from the same switch, and updates an active island if a
+ * later packet supplies a concrete peer name.
+ */
+class SmartRoutingYieldBanner(private val dedupWindowMs: Long = 2_500L) {
+    private var active: Boolean = false
+    private var shownAtMs: Long = Long.MIN_VALUE
+    private var lastPeerHint: String? = null
+
+    fun onYield(peerHint: String?, reversed: Boolean, nowMs: Long): SmartRoutingBannerEffect {
+        val normalized = peerHint?.trim()?.takeIf { it.isNotEmpty() }
+        if (reversed) {
+            val wasActive = active
+            reset()
+            return if (wasActive) SmartRoutingBannerEffect.Dismiss else SmartRoutingBannerEffect.None
+        }
+        val withinWindow = active && nowMs >= shownAtMs && (nowMs - shownAtMs) < dedupWindowMs
+        if (withinWindow) {
+            if (normalized != null && normalized != lastPeerHint) {
+                lastPeerHint = normalized
+                return SmartRoutingBannerEffect.Show(normalized)
+            }
+            return SmartRoutingBannerEffect.None
+        }
+        active = true
+        shownAtMs = nowMs
+        lastPeerHint = normalized
+        return SmartRoutingBannerEffect.Show(normalized)
+    }
+
+    fun onReclaimedOrDisconnected(): SmartRoutingBannerEffect {
+        if (!active) return SmartRoutingBannerEffect.None
+        reset()
+        return SmartRoutingBannerEffect.Dismiss
+    }
+
+    fun reset() {
+        active = false
+        shownAtMs = Long.MIN_VALUE
+        lastPeerHint = null
+    }
+}

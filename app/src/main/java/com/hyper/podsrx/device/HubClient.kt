@@ -52,6 +52,7 @@ class HubClient(
     context:Context,
     private val onLid:(event:Int,popup:Int)->Unit,
     private val onAudioActivity:(musicActive:Boolean,enteringCall:Boolean)->Unit={ _, _ -> },
+    private val onSmartRoutingReverse:()->Unit={},
 ) : ControlSession.Host {
     private val strings = context.stringResolver()
     private val context=context.applicationContext
@@ -99,6 +100,7 @@ class HubClient(
                         payload.getBoolean("musicActive", false),
                         payload.getBoolean("enteringCall", false),
                     )
+                    HubWire.ON_SMART_ROUTING_REVERSE -> onSmartRoutingReverse()
                 }
             }
             return true
@@ -205,6 +207,22 @@ class HubClient(
                 status==HubWire.OK&&reply.getBoolean("shown")
             }.getOrDefault(false)
             main.post{onResult(shown)}
+        }
+    }
+
+    /** Shows or updates the HyperOS Smart Routing yield Super Island with an undo button. */
+    fun showSmartRoutingIsland(peerName: String?, timeoutMs: Long = HubBundles.SmartRoutingIsland.DEFAULT_TIMEOUT_MS) {
+        scope.launch {
+            val binder = hub ?: return@launch
+            call(binder, HubWire.SMART_ROUTING_ISLAND, HubBundles.SmartRoutingIsland(true, peerName, timeoutMs).toBundle())
+        }
+    }
+
+    /** Dismisses any active HyperOS Smart Routing yield Super Island. */
+    fun dismissSmartRoutingIsland() {
+        scope.launch {
+            val binder = hub ?: return@launch
+            call(binder, HubWire.SMART_ROUTING_ISLAND, HubBundles.SmartRoutingIsland(false, "", 0L).toBundle())
         }
     }
 

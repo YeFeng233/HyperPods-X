@@ -31,6 +31,10 @@ class DeviceTestReceiver:BroadcastReceiver() {
                 resultData=result.toString()
             }
             "preview" -> PodsService.previewPopup()
+            "smart_routing_island" -> PodsService.previewSmartRoutingIsland(
+                peerName = intent.getStringExtra("peer"),
+                dismiss = intent.getBooleanExtra("dismiss", false),
+            )
             "reconnect" -> PodsService.reconnect()
             "control" -> PodsService.setControl(intent.getIntExtra("id",-1),intent.getIntExtra("value",-1))
             "eq" -> {

@@ -300,6 +300,33 @@ public final class HubBundles {
         return out;
     }
 
+    /** SMART_ROUTING_ISLAND: show/update or dismiss the HyperOS Smart Routing yield island. */
+    public record SmartRoutingIsland(boolean show, String peerName, long timeoutMs) {
+        public static final long DEFAULT_TIMEOUT_MS = 8_000L;
+
+        public SmartRoutingIsland {
+            peerName = peerName == null ? "" : peerName;
+            timeoutMs = timeoutMs <= 0 ? DEFAULT_TIMEOUT_MS : timeoutMs;
+        }
+
+        public Bundle toBundle() {
+            Bundle out = new Bundle();
+            out.putBoolean("show", show);
+            out.putString("peerName", peerName);
+            out.putLong("timeoutMs", timeoutMs);
+            return out;
+        }
+
+        public static SmartRoutingIsland from(Bundle in) {
+            if (in == null) return new SmartRoutingIsland(false, "", DEFAULT_TIMEOUT_MS);
+            return new SmartRoutingIsland(
+                in.getBoolean("show", false),
+                in.getString("peerName", ""),
+                in.getLong("timeoutMs", DEFAULT_TIMEOUT_MS)
+            );
+        }
+    }
+
     /** SET_ALIAS, for the currently bound Bluetooth device. */
     public static final class Alias {
         public final String address, name;

@@ -69,4 +69,8 @@
     <string name="hook_left">Left</string>
     <string name="hook_right">Right</string>
     <string name="hook_case">Case</string>
+    <string name="hook_smart_routing_channel">"AirPods Smart Routing"</string>
+    <string name="hook_smart_routing_moved_to">"Moved to %1$s"</string>
+    <string name="hook_smart_routing_moved_other">"Moved to another device"</string>
+    <string name="hook_smart_routing_reverse">"Switch back"</string>
 </resources>

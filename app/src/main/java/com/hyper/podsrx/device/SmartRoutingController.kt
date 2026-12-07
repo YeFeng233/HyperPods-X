@@ -14,8 +14,10 @@ import com.hyper.podsrx.R
 import com.hyper.podsrx.i18n.stringResolver
 import com.hyper.podsrx.protocol.Event
 import com.hyper.podsrx.protocol.SmartRoutingAction
+import com.hyper.podsrx.protocol.SmartRoutingBannerEffect
 import com.hyper.podsrx.protocol.SmartRoutingCodec
 import com.hyper.podsrx.protocol.SmartRoutingPolicy
+import com.hyper.podsrx.protocol.SmartRoutingYieldBanner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -30,11 +32,14 @@ class SmartRoutingController(
     private val write: (ByteArray) -> Boolean,
     private val setAudioRoute: suspend (Boolean) -> Boolean,
     private val isAudioConnected: () -> Boolean = { true },
+    private val showYieldIsland: (String?) -> Unit = {},
+    private val dismissYieldIsland: () -> Unit = {},
 ) {
     private val strings = context.stringResolver()
     private val handler = Handler(Looper.getMainLooper())
     private val audio = context.getSystemService(AudioManager::class.java)
     private val policy = SmartRoutingPolicy()
+    private val yieldBanner = SmartRoutingYieldBanner()
 
     private var closed = false
     private var yieldCooldownUntil = 0L
@@ -59,7 +64,8 @@ class SmartRoutingController(
         if (!isActive()) return@onMain
         val selfMac = localMac()
         val actions = policy.onControl(event)
-        publishSnapshot(selfMac)
+        val snap = publishSnapshot(selfMac)
+        if (snap.ownsConnection == true) applyBanner(yieldBanner.onReclaimedOrDisconnected())
         DeviceRepository.log("SmartRouting 0x06: owns=${event.value.firstOrNull()}")
         dispatch(actions)
     }
@@ -143,6 +149,7 @@ class SmartRoutingController(
         unmuteAfterTakeOver()
         handler.removeCallbacks(retryPlaybackAfterCooldown)
         policy.reset()
+        applyBanner(yieldBanner.onReclaimedOrDisconnected())
         yieldCooldownUntil = 0L
         takeOverGraceUntil = 0L
         disconnectPendingUntil = 0L
@@ -163,6 +170,8 @@ class SmartRoutingController(
     fun close() {
         closed = true
         unmuteAfterTakeOver()
+        yieldBanner.reset()
+        dismissYieldIsland()
         handler.removeCallbacksAndMessages(null)
     }
 
@@ -238,9 +247,11 @@ class SmartRoutingController(
                 is SmartRoutingAction.YieldedToPeer -> {
                     val peer = action.peerHint ?: strings(R.string.smart_routing_other_device)
                     DeviceRepository.log(strings(R.string.smart_routing_yielded_log, peer))
+                    applyBanner(yieldBanner.onYield(action.peerHint, action.reversed, SystemClock.elapsedRealtime()))
                 }
                 SmartRoutingAction.ClaimedAudio -> {
                     DeviceRepository.log(strings(R.string.smart_routing_claimed_log))
+                    applyBanner(yieldBanner.onReclaimedOrDisconnected())
                 }
             }
         }
@@ -300,6 +311,14 @@ class SmartRoutingController(
         mutedForTakeOver = false
         runCatching {
             audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+        }
+    }
+
+    private fun applyBanner(effect: SmartRoutingBannerEffect) {
+        when (effect) {
+            is SmartRoutingBannerEffect.Show -> showYieldIsland(effect.peerHint)
+            SmartRoutingBannerEffect.Dismiss -> dismissYieldIsland()
+            SmartRoutingBannerEffect.None -> Unit
         }
     }
 

@@ -71,6 +71,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     private final LidController lid = new LidController(this);
     private final WidgetDriver widget;
     private final BatteryNotifier notifier;
+    private final SmartRoutingIsland smartRoutingIsland;
     private final CaseThrottle caseThrottle = new CaseThrottle(CaseThrottle.REFRESH_MS);
     private final long started = SystemClock.elapsedRealtime();
     /** Hook results by process, from {@link Compatibility}. */
@@ -183,6 +184,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         scan = new ScanEngine(context, this);
         widget = new WidgetDriver(context);
         notifier = new BatteryNotifier(context);
+        smartRoutingIsland = new SmartRoutingIsland(context, () -> callApp(HubWire.ON_SMART_ROUTING_REVERSE, new Bundle()));
         alerts = notifier.restore(address);
         attachInterface(null, HubWire.DESCRIPTOR);
     }
@@ -324,6 +326,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         scan.close();
         lid.close();
         widget.close();
+        smartRoutingIsland.close();
         main.removeCallbacksAndMessages(null);
     }
 
@@ -691,6 +694,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             unlinkCallback();
             loseControl();
         }
+        smartRoutingIsland.dismiss();
         DiagnosticLog.i(TAG, "App left the hub");
         sight();
         publish();
@@ -796,6 +800,18 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                 return nativeAacp != null && nativeAacp.write(HubBundles.AacpPacket.from(request)) ? HubWire.OK : HubWire.FAILED;
             case HubWire.RESTART_AACP:
                 return nativeAacp != null && nativeAacp.restart(HubBundles.AacpPacket.from(request)) ? HubWire.OK : HubWire.FAILED;
+            case HubWire.SMART_ROUTING_ISLAND: {
+                HubBundles.SmartRoutingIsland island = HubBundles.SmartRoutingIsland.from(request);
+                if (island.show()) {
+                    HubBundles.State s = state;
+                    PendingIntent target;
+                    synchronized (this) { target = popupCredential; }
+                    smartRoutingIsland.show(headsetName(s), s.control.model, s.product, island.peerName(), island.timeoutMs(), target);
+                } else {
+                    smartRoutingIsland.dismiss();
+                }
+                return HubWire.OK;
+            }
             default:
                 return HubWire.FAILED;
         }
