@@ -296,6 +296,7 @@ class SmartRoutingPolicy {
         selfMac: String,
         manual: Boolean = false,
         reverse: Boolean = false,
+        localAudioConnected: Boolean = true,
     ): List<SmartRoutingAction> {
         val normalizedSelf = selfMac.uppercase()
         if (!SmartRoutingCodec.isValidMac(normalizedSelf)) return emptyList()
@@ -303,7 +304,7 @@ class SmartRoutingPolicy {
 
         val remoteActive = audioSourceState != 0 && audioSourceMac.isNotEmpty() &&
             !audioSourceMac.equals(normalizedSelf, ignoreCase = true)
-        val needsTakeOver = reverse || manual || ownsConnection != true || remoteActive || yieldedToPeer
+        val needsTakeOver = reverse || manual || !localAudioConnected || ownsConnection != true || remoteActive || yieldedToPeer
         if (!needsTakeOver) return emptyList()
 
         val remotePeers = knownPeers.keys.filter {

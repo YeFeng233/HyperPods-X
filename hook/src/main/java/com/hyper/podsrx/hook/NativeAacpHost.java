@@ -98,6 +98,8 @@ final class NativeAacpHost {
     }
 
     private void installAirCoreReader(HyperPodsModule module, ClassLoader loader) throws ReflectiveOperationException {
+        Class<?> airCore = Class.forName("a2.a", false, loader);
+        Method onDeviceDisconnected = airCore.getDeclaredMethod("k", BluetoothDevice.class);
         Class<?> transport = Class.forName("a2.b", false, loader);
         disconnectDevice = transport.getDeclaredMethod("c", BluetoothDevice.class);
         connectDevice = transport.getDeclaredMethod("b", BluetoothDevice.class, int.class);
@@ -105,6 +107,14 @@ final class NativeAacpHost {
         Class<?> info = Class.forName("c2.e", false, loader);
         Method socketFor = info.getDeclaredMethod("h");
         Method received = info.getDeclaredMethod("r", BluetoothDevice.class, byte[].class);
+        module.hook(onDeviceDisconnected).intercept(chain -> {
+            BluetoothDevice device = (BluetoothDevice) chain.getArg(0);
+            if (shouldKeepStandbyL2cap(device)) {
+                DiagnosticLog.i(TAG, "Kept AirCore AACP session alive for Smart Routing standby");
+                return null;
+            }
+            return chain.proceed();
+        });
         module.hook(disconnectDevice).intercept(chain -> {
             BluetoothDevice device = (BluetoothDevice) chain.getArg(0);
             if (shouldKeepStandbyL2cap(device)) {

@@ -18,6 +18,7 @@ import com.hyper.podsrx.protocol.SmartRoutingAction
 import com.hyper.podsrx.protocol.SmartRoutingCodec
 import com.hyper.podsrx.protocol.SmartRoutingPolicy
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -29,6 +30,7 @@ class SmartRoutingController(
     private val scope: CoroutineScope,
     private val write: (ByteArray) -> Boolean,
     private val setAudioRoute: suspend (Boolean) -> Boolean,
+    private val isAudioConnected: () -> Boolean = { true },
 ) {
     private val strings = context.stringResolver()
     private val handler = Handler(Looper.getMainLooper())
@@ -41,6 +43,9 @@ class SmartRoutingController(
     private var lastMusicActive = false
     private var lastAudioMode = AudioManager.MODE_NORMAL
     private var yieldCooldownUntil = 0L
+    private var mutedForTakeOver = false
+
+    private val unmuteTimeout = Runnable { unmuteAfterTakeOver() }
 
     private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
@@ -118,12 +123,26 @@ class SmartRoutingController(
             if (manual) DeviceRepository.message(R.string.smart_routing_local_mac_unavailable)
             return@onMain
         }
-        val actions = policy.requestTakeOver(selfMac, manual = manual, reverse = reverse)
+        val localAudio = isAudioConnected()
+        val actions = policy.requestTakeOver(selfMac, manual = manual, reverse = reverse, localAudioConnected = localAudio)
         publishSnapshot(selfMac)
+        if (actions.isEmpty()) {
+            val snap = policy.snapshot(selfMac)
+            DeviceRepository.log("SmartRouting takeover skipped: manual=$manual audio=$localAudio owns=${snap.ownsConnection} remote=${snap.audioSourceIsRemote} yielded=${snap.yieldedToPeer} blocked=${snap.blockedByReverse}")
+        } else if (!localAudio && actions.any { it is SmartRoutingAction.ConnectAudio }) {
+            muteDuringTakeOver()
+        }
         dispatch(actions)
     }
 
+    fun onAudioRouteActive() = onMain {
+        if (!mutedForTakeOver) return@onMain
+        handler.removeCallbacks(unmuteTimeout)
+        handler.postDelayed(unmuteTimeout, UNMUTE_SETTLE_MS)
+    }
+
     fun disconnected() = onMain {
+        unmuteAfterTakeOver()
         policy.reset()
         yieldCooldownUntil = 0L
         DeviceRepository.update { it.copy(smartRoutingState = policy.snapshot(localMac())) }
@@ -131,6 +150,7 @@ class SmartRoutingController(
 
     fun close() {
         closed = true
+        unmuteAfterTakeOver()
         handler.removeCallbacksAndMessages(null)
         if (playbackRegistered) {
             runCatching { audio.unregisterAudioPlaybackCallback(playbackCallback) }
@@ -177,40 +197,52 @@ class SmartRoutingController(
 
     private fun dispatch(actions: List<SmartRoutingAction>) {
         if (actions.isEmpty()) return
+        val asyncActions = mutableListOf<SmartRoutingAction>()
         for (action in actions) {
             when (action) {
-                is SmartRoutingAction.Send -> {
-                    scope.launch {
-                        for (packet in action.packets) {
-                            val ok = write(packet)
-                            val opcode = if (packet.size > 4) (packet[4].toInt() and 0xFF).toString(16) else "?"
-                            DeviceRepository.log("SmartRouting TX opcode=0x$opcode len=${packet.size} ok=$ok")
-                        }
-                    }
-                }
+                is SmartRoutingAction.Send -> asyncActions += action
                 SmartRoutingAction.PauseLocalMedia -> {
                     yieldCooldownUntil = SystemClock.elapsedRealtime() + YIELD_COOLDOWN_MS
                     pauseLocalMedia()
                 }
                 SmartRoutingAction.DisconnectAudio -> {
+                    unmuteAfterTakeOver()
                     yieldCooldownUntil = SystemClock.elapsedRealtime() + YIELD_COOLDOWN_MS
-                    scope.launch {
-                        val ok = setAudioRoute(false)
-                        DeviceRepository.log("SmartRouting audio route disconnect ok=$ok")
-                    }
+                    asyncActions += action
                 }
-                SmartRoutingAction.ConnectAudio -> {
-                    scope.launch {
-                        val ok = setAudioRoute(true)
-                        DeviceRepository.log("SmartRouting audio route connect ok=$ok")
-                    }
-                }
+                SmartRoutingAction.ConnectAudio -> asyncActions += action
                 is SmartRoutingAction.YieldedToPeer -> {
                     val peer = action.peerHint ?: strings(R.string.smart_routing_other_device)
                     DeviceRepository.log(strings(R.string.smart_routing_yielded_log, peer))
                 }
                 SmartRoutingAction.ClaimedAudio -> {
                     DeviceRepository.log(strings(R.string.smart_routing_claimed_log))
+                }
+            }
+        }
+        if (asyncActions.isEmpty()) return
+        scope.launch {
+            var sentPackets = false
+            for (action in asyncActions) {
+                when (action) {
+                    is SmartRoutingAction.Send -> {
+                        for (packet in action.packets) {
+                            val ok = write(packet)
+                            val opcode = if (packet.size > 4) (packet[4].toInt() and 0xFF).toString(16) else "?"
+                            DeviceRepository.log("SmartRouting TX opcode=0x$opcode len=${packet.size} ok=$ok")
+                        }
+                        sentPackets = true
+                    }
+                    SmartRoutingAction.DisconnectAudio -> {
+                        val ok = setAudioRoute(false)
+                        DeviceRepository.log("SmartRouting audio route disconnect ok=$ok")
+                    }
+                    SmartRoutingAction.ConnectAudio -> {
+                        if (sentPackets) delay(CONNECT_AFTER_HIJACK_MS)
+                        val ok = setAudioRoute(true)
+                        DeviceRepository.log("SmartRouting audio route connect ok=$ok")
+                    }
+                    else -> Unit
                 }
             }
         }
@@ -225,6 +257,27 @@ class SmartRoutingController(
         }
     }
 
+    private fun muteDuringTakeOver() {
+        if (mutedForTakeOver) return
+        if (audio.isStreamMute(AudioManager.STREAM_MUSIC)) return
+        val ok = runCatching {
+            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+        }.isSuccess
+        if (!ok) return
+        mutedForTakeOver = true
+        handler.removeCallbacks(unmuteTimeout)
+        handler.postDelayed(unmuteTimeout, TAKEOVER_MUTE_TIMEOUT_MS)
+    }
+
+    private fun unmuteAfterTakeOver() {
+        handler.removeCallbacks(unmuteTimeout)
+        if (!mutedForTakeOver) return
+        mutedForTakeOver = false
+        runCatching {
+            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+        }
+    }
+
     private fun onMain(block: () -> Unit) {
         if (closed) return
         if (Looper.myLooper() == Looper.getMainLooper()) block() else handler.post { if (!closed) block() }
@@ -232,5 +285,8 @@ class SmartRoutingController(
 
     companion object {
         private const val YIELD_COOLDOWN_MS = 3_000L
+        private const val CONNECT_AFTER_HIJACK_MS = 30L
+        private const val UNMUTE_SETTLE_MS = 120L
+        private const val TAKEOVER_MUTE_TIMEOUT_MS = 2_500L
     }
 }

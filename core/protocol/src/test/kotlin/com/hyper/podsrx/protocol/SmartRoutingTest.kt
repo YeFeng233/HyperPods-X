@@ -142,5 +142,11 @@ class SmartRoutingTest {
         assertTrue(reclaim.any { it is SmartRoutingAction.ConnectAudio })
         assertTrue(reclaim.any { it is SmartRoutingAction.ClaimedAudio })
         assertEquals(true, policy.snapshot(selfMac).ownsConnection)
+
+        // Automatic takeover still triggers if local A2DP audio is disconnected even when ownsConnection was true
+        assertTrue(policy.requestTakeOver(selfMac, manual = false, localAudioConnected = true).isEmpty())
+        val reconnectTakeOver = policy.requestTakeOver(selfMac, manual = false, localAudioConnected = false)
+        assertTrue(reconnectTakeOver.any { it is SmartRoutingAction.ConnectAudio })
+        assertTrue(reconnectTakeOver.any { it is SmartRoutingAction.Send })
     }
 }

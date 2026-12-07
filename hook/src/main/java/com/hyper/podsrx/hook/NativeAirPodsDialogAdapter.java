@@ -274,7 +274,7 @@ final class NativeAirPodsDialogAdapter {
             if(!ReloadLifecycle.isActive())return chain.proceed();
             try {
                 Object device=chain.getArg(1);
-                if(device instanceof BluetoothDevice&&managesLidPopup(((BluetoothDevice)device).getAddress(),preferences,config)){
+                if(device instanceof BluetoothDevice&&suppressesConnectToast(((BluetoothDevice)device).getAddress(),preferences,config)){
                     DiagnosticLog.i("HyperPods-X","Skipped the ROM's AirPods connection island for the bound device");
                     // The island queues a 10 s "connection failed" check right after this call; if the
                     // lid has closed by then it relaunches the dialog, so it goes with the island.
@@ -296,6 +296,15 @@ final class NativeAirPodsDialogAdapter {
             if(handler instanceof Handler)((Handler)handler).removeMessages(CONNECT_FAIL_SHOW_ISLAND);
         } catch(Exception | LinkageError error) { report("dropConnectFailCheck",error); }
     }
+    private static boolean suppressesConnectToast(String address,SharedPreferences preferences,SharedPreferences config) {
+        if(!(preferences instanceof HubReader)||address==null||address.isEmpty()||!address.equalsIgnoreCase(preferences.getString("address",""))) {
+            return false;
+        }
+        if(config.getBoolean("popup_enabled",true))return true;
+        return preferences.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE,false)
+                &&preferences.getBoolean("smart_routing",false);
+    }
+
     private static boolean managesLidPopup(String address,SharedPreferences preferences,SharedPreferences config) {
         return preferences instanceof HubReader&&address!=null&&!address.isEmpty()&&address.equalsIgnoreCase(preferences.getString("address",""))
                 &&config.getBoolean("popup_enabled",true);

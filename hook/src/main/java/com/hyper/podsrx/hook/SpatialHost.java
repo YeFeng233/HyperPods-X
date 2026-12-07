@@ -462,6 +462,13 @@ final class SpatialHost extends Binder {
         }
         boolean a2dpOk = applyProfileRoute(profile, device, connect, "A2DP");
         boolean hfpOk = applyProfileRoute(headsetProfile, device, connect, "HFP");
+        if (connect) {
+            try {
+                // ACTIVE_DEVICE_ALL = 2 on Android BluetoothAdapter (@SystemApi).
+                Method setActive = BluetoothAdapter.class.getMethod("setActiveDevice", BluetoothDevice.class, int.class);
+                setActive.invoke(adapter, device, 2);
+            } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        }
         return a2dpOk || hfpOk;
     }
 
