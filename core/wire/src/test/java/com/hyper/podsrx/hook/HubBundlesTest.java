@@ -244,4 +244,14 @@ public class HubBundlesTest {
         assertEquals("", fallback.peerName());
         assertEquals(HubBundles.SmartRoutingIsland.DEFAULT_TIMEOUT_MS, fallback.timeoutMs());
     }
+
+    @Test public void suppressConnectToastMatchesPopupOrSmartRouting() {
+        String bound = "AA:BB:CC:DD:EE:FF";
+        assertTrue(NativeControlWire.shouldSuppressConnectToast("aa:bb:cc:dd:ee:ff", bound, true, false, false));
+        assertTrue(NativeControlWire.shouldSuppressConnectToast(bound, bound, false, true, true));
+        assertFalse(NativeControlWire.shouldSuppressConnectToast(bound, bound, false, true, false));
+        assertFalse(NativeControlWire.shouldSuppressConnectToast(bound, bound, false, false, true));
+        assertFalse(NativeControlWire.shouldSuppressConnectToast("11:22:33:44:55:66", bound, true, true, true));
+        assertFalse(NativeControlWire.shouldSuppressConnectToast("", bound, true, true, true));
+    }
 }

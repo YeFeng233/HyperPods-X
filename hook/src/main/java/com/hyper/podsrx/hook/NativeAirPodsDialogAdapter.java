@@ -35,6 +35,7 @@ final class NativeAirPodsDialogAdapter {
     private static final ThreadLocal<Intent> creating=new ThreadLocal<>();
     private static final String ADOPTED="hyperpods_adopted";
     private static final String AIRPODS_CONTROLLER="com.android.bluetooth.ble.app.fastconnect.airpods.MiuiAirPodsFastConnectController";
+    private static final String AIRPODS_HELPER="com.android.bluetooth.ble.app.fastconnect.airpods.MiuiAirPodsFastConnectHelper";
     private static final int DISMISSING=1,WAITING=2,FINISH=3,EXIT_MS=320;
     private static final int CONNECT_FAIL_SHOW_ISLAND=10007; // AirpodsConstants.MSG_CONNECT_FAIL_SHOW_ISLAND
     private static final Handler main=new Handler(Looper.getMainLooper());
@@ -278,7 +279,8 @@ final class NativeAirPodsDialogAdapter {
                     DiagnosticLog.i("HyperPods-X","Skipped the ROM's AirPods connection island for the bound device");
                     // The island queues a 10 s "connection failed" check right after this call; if the
                     // lid has closed by then it relaunches the dialog, so it goes with the island.
-                    main.postDelayed(()->dropConnectFailCheck(loader),200);
+                    ClassLoader helperLoader=helperClassLoader(loader);
+                    main.postDelayed(()->dropConnectFailCheck(helperLoader),200);
                     return null;
                 }
             } catch(Exception | LinkageError error) { report("showConnectToastForAirPods",error); }
@@ -286,9 +288,21 @@ final class NativeAirPodsDialogAdapter {
         });
         DiagnosticLog.i("HyperPods-X","ROM AirPods connection island filter ready");
     }
+    private static ClassLoader helperClassLoader(ClassLoader fallback) {
+        try {
+            ClassLoader found=StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).walk(frames->
+                frames.map(StackWalker.StackFrame::getDeclaringClass)
+                    .filter(type->AIRPODS_HELPER.equals(type.getName()))
+                    .map(Class::getClassLoader)
+                    .findFirst()
+                    .orElse(null));
+            if(found!=null)return found;
+        } catch(Throwable ignored) {}
+        return fallback;
+    }
     private static void dropConnectFailCheck(ClassLoader loader) {
         try {
-            Class<?> helper=Class.forName("com.android.bluetooth.ble.app.fastconnect.airpods.MiuiAirPodsFastConnectHelper",false,loader);
+            Class<?> helper=Class.forName(AIRPODS_HELPER,false,loader);
             Field instance=helper.getDeclaredField("sInstance");
             instance.setAccessible(true);
             Object owner=instance.get(null);
@@ -297,12 +311,13 @@ final class NativeAirPodsDialogAdapter {
         } catch(Exception | LinkageError error) { report("dropConnectFailCheck",error); }
     }
     private static boolean suppressesConnectToast(String address,SharedPreferences preferences,SharedPreferences config) {
-        if(!(preferences instanceof HubReader)||address==null||address.isEmpty()||!address.equalsIgnoreCase(preferences.getString("address",""))) {
-            return false;
-        }
-        if(config.getBoolean("popup_enabled",true))return true;
-        return preferences.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE,false)
-                &&preferences.getBoolean("smart_routing",false);
+        if(!(preferences instanceof HubReader))return false;
+        return NativeControlWire.shouldSuppressConnectToast(
+                address,
+                preferences.getString("address",""),
+                config.getBoolean("popup_enabled",true),
+                config.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE,false),
+                config.getBoolean("smart_routing",false));
     }
 
     private static boolean managesLidPopup(String address,SharedPreferences preferences,SharedPreferences config) {

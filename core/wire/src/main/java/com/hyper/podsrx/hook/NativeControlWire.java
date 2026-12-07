@@ -46,4 +46,13 @@ public final class NativeControlWire {
     public static boolean hasValidBattery(int left, int right, int box) {
         return (left >= 0 && left <= 100) || (right >= 0 && right <= 100) || (box >= 0 && box <= 100);
     }
+
+    /** True when the ROM's AirPods connecting/failed island should be suppressed for the bound device. */
+    public static boolean shouldSuppressConnectToast(String target, String bound, boolean popupEnabled,
+            boolean vendorSpoof, boolean smartRouting) {
+        if (target == null || target.isEmpty() || bound == null || !target.equalsIgnoreCase(bound)) {
+            return false;
+        }
+        return popupEnabled || (vendorSpoof && smartRouting);
+    }
 }
