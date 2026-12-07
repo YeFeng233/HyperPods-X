@@ -7,6 +7,7 @@ import com.hyper.podsrx.i18n.TestStrings
 import com.hyper.podsrx.protocol.Aacp
 import com.hyper.podsrx.protocol.ControlCommands
 import com.hyper.podsrx.protocol.Event
+import com.hyper.podsrx.protocol.SmartRoutingSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -151,6 +152,45 @@ class NativeSettingsReadbackTest {
             DeviceRepository.update { PodsState(earAutomation = !enabled) }
             DeviceRepository.initialize(app)
             assertEquals(enabled, DeviceRepository.state.value.earAutomation)
+        }
+    }
+
+    @Test fun nativeReadbackWatchdogDoesNotRestartAacpDuringSmartRoutingStandby() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val opened = Channel<Boolean>(Channel.UNLIMITED)
+        lateinit var control: ControlSession
+        control = ControlSession(app, scope, host, object : ControlSession.Listener {
+            override fun onOpened(wasReadback: Boolean) { opened.trySend(wasReadback) }
+            override fun onLost(forReadback: Boolean) = Unit
+            override fun onAccepted(command: ControlCommands.Command) = Unit
+            override fun onSpatialPacket(packet: ByteArray) = Unit
+            override fun onEvent(event: Event, session: Long) = Unit
+        })
+        DeviceRepository.initialize(app)
+        DeviceRepository.update {
+            PodsState(
+                address = link.address,
+                running = true,
+                vendorSpoof = true,
+                smartRouting = true,
+                smartRoutingState = SmartRoutingSnapshot(audioSourceIsRemote = true, yieldedToPeer = true),
+            )
+        }
+        try {
+            withTimeout(8_000) {
+                control.audioDisconnected()
+                link.packets.send(Aacp.control(ControlCommands.MODE, listOf(2)))
+                control.start()
+                assertFalse(opened.receive())
+                expectSubscriptions()
+                // Wait past READBACK_AFTER_MS (3s); standby AACP must not be torn down for readback.
+                assertNull(withTimeoutOrNull(ControlCommands.READBACK_AFTER_MS + 600L) { restarts.receive() })
+                assertTrue(DeviceRepository.state.value.connected)
+            }
+        } finally {
+            scope.coroutineContext.job.cancelAndJoin()
+            control.close()
+            DeviceRepository.flushDiagnostics()
         }
     }
 }

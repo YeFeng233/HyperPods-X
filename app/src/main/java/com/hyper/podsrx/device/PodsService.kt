@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.app.*
 import android.bluetooth.*
 import android.content.*
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.*
 import androidx.core.app.NotificationCompat
 import com.hyper.podsrx.MainActivity
@@ -103,7 +105,19 @@ class PodsService: Service() {
     private var connectionCardShown=false
     private var batteriesReady=false
     private var audioReady=false
+    private var audioStateKnown=false
     private var headsetReady=false
+    private fun isAudioRouteConnected():Boolean {
+        if(audioStateKnown) return audioReady
+        val address=DeviceRepository.state.value.address
+        if(address.isBlank()) return false
+        val audio=getSystemService(AudioManager::class.java) ?: return false
+        return runCatching {
+            audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+                it.type==AudioDeviceInfo.TYPE_BLUETOOTH_A2DP && it.address.equals(address,true)
+            }
+        }.getOrDefault(false)
+    }
     private fun updateAudioProfileState() {
         if(audioReady||headsetReady) control.audioConnected() else control.audioDisconnected()
     }
@@ -132,8 +146,11 @@ class PodsService: Service() {
             } else if(intent.action==BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED) {
                 val device=intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE,BluetoothDevice::class.java)
                 if(!device?.address.equals(DeviceRepository.state.value.address,true))return
-                audioReady=intent.getIntExtra(BluetoothProfile.EXTRA_STATE,0)==BluetoothProfile.STATE_CONNECTED
+                val connected=intent.getIntExtra(BluetoothProfile.EXTRA_STATE,0)==BluetoothProfile.STATE_CONNECTED
+                audioStateKnown=true
+                audioReady=connected
                 updateAudioProfileState()
+                if(connected) smartRouting.onAudioRouteConnected() else smartRouting.onAudioRouteDisconnected()
                 spatial.refreshNow()
                 showConnectionCard()
             } else if(intent.action==A2DP_ACTIVE_DEVICE_CHANGED) {
@@ -151,7 +168,13 @@ class PodsService: Service() {
     }
     override fun onCreate() {
         super.onCreate(); instance=this
-        hubClient=HubClient(this,::lid)
+        hubClient=HubClient(
+            this,
+            ::lid,
+            onAudioActivity = { musicActive, enteringCall ->
+                if (::smartRouting.isInitialized) smartRouting.onHostAudioActivity(musicActive, enteringCall)
+            },
+        )
         popup=PopupController(this){preview,island,onResult->hubClient.requestPopup(preview,island,onResult)}
         earDetection=EarDetectionController(this)
         conversation=ConversationController(this)
@@ -163,7 +186,7 @@ class PodsService: Service() {
             usesNativeControl={control.usesNativeSocket})
         smartRouting=SmartRoutingController(this,scope,write={packet->control.write(packet)},
             setAudioRoute={connect->spatial.setAudioRoute(connect)},
-            isAudioConnected={audioReady})
+            isAudioConnected={isAudioRouteConnected()})
         spatial.start()
         registerReceiver(systemReceiver,IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply{
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED);addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)

@@ -174,4 +174,55 @@ class SmartRoutingTest {
         // Repeated OWNS_CONNECTION = 0 does not emit duplicate disconnect actions
         assertTrue(policy.onControl(Event.Control(SmartRoutingCodec.OWNS_CONNECTION_ID, listOf(0))).isEmpty())
     }
+
+    @Test
+    fun remoteAudioSourceDisconnectsLocalAudioWithoutDuplicateSpam() {
+        val policy = SmartRoutingPolicy()
+
+        // Initial handshake while peer is already playing: OWNS_CONNECTION=0 stays idle until remote audio source arrives
+        assertTrue(policy.onControl(Event.Control(SmartRoutingCodec.OWNS_CONNECTION_ID, listOf(0))).isEmpty())
+
+        // Remote audio source becomes active while local A2DP is still connected -> disconnect local audio
+        val yieldActions = policy.onAudioSource(selfMac, Event.AudioSource(2, peerMac), localAudioConnected = true)
+        assertTrue(yieldActions.any { it is SmartRoutingAction.DisconnectAudio })
+        assertTrue(yieldActions.any { it is SmartRoutingAction.PauseLocalMedia })
+        assertTrue(yieldActions.any { it is SmartRoutingAction.YieldedToPeer })
+        assertTrue(policy.snapshot(selfMac).yieldedToPeer)
+
+        // Duplicate 0x0E packet while disconnect is in flight does not emit duplicate actions
+        assertTrue(policy.onAudioSource(selfMac, Event.AudioSource(2, peerMac), localAudioConnected = true).isEmpty())
+
+        // Peer pauses and resumes while local A2DP is already disconnected -> stays quiet
+        assertTrue(policy.onAudioSource(selfMac, Event.AudioSource(0, ""), localAudioConnected = false).isEmpty())
+        assertTrue(policy.onAudioSource(selfMac, Event.AudioSource(2, peerMac), localAudioConnected = false).isEmpty())
+
+        // If local A2DP reconnects while peer is still actively playing -> yield again
+        val lateConnect = policy.onLocalAudioConnected(selfMac)
+        assertTrue(lateConnect.any { it is SmartRoutingAction.DisconnectAudio })
+        assertFalse(lateConnect.any { it is SmartRoutingAction.YieldedToPeer })
+    }
+
+    @Test
+    fun remoteAudioSourceSuppressesYieldDuringTakeOverGraceAndReclaimsOwnershipLoss() {
+        val policy = SmartRoutingPolicy()
+        assertTrue(policy.onControl(Event.Control(SmartRoutingCodec.OWNS_CONNECTION_ID, listOf(1))).isEmpty())
+
+        // Stale remote 0x0E during takeover grace does not abort takeover
+        assertTrue(
+            policy.onAudioSource(
+                selfMac,
+                Event.AudioSource(2, peerMac),
+                localAudioConnected = true,
+                suppressYield = true,
+            ).isEmpty()
+        )
+        assertEquals(true, policy.snapshot(selfMac).ownsConnection)
+
+        // Outside grace window, active remote audio while owning connection releases ownership and disconnects audio
+        val yieldActions = policy.onAudioSource(selfMac, Event.AudioSource(2, peerMac), localAudioConnected = true)
+        assertTrue(yieldActions.any { it is SmartRoutingAction.Send })
+        assertTrue(yieldActions.any { it is SmartRoutingAction.DisconnectAudio })
+        assertEquals(false, policy.snapshot(selfMac).ownsConnection)
+        assertTrue(policy.snapshot(selfMac).yieldedToPeer)
+    }
 }

@@ -57,7 +57,7 @@ public final class HubWire {
     public static final String BLUETOOTH_STATUS = "bluetoothStatus";
     public static final int MAX_ALIAS_LENGTH = 100;
     // hub -> app, oneway
-    public static final int ON_STATE = 101, ON_LID = 102, ON_AACP = 103;
+    public static final int ON_STATE = 101, ON_LID = 102, ON_AACP = 103, ON_AUDIO_ACTIVITY = 104;
 
     // Reply status, written before the reply Bundle.
     public static final int OK = 0, VERSION_MISMATCH = 1, DENIED = 2, FAILED = 3;

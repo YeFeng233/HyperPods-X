@@ -6,7 +6,6 @@ package com.hyper.podsrx.device
 
 import android.content.Context
 import android.media.AudioManager
-import android.media.AudioPlaybackConfiguration
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -38,43 +37,13 @@ class SmartRoutingController(
     private val policy = SmartRoutingPolicy()
 
     private var closed = false
-    private var playbackRegistered = false
-    private var modeRegistered = false
-    private var lastMusicActive = false
-    private var lastAudioMode = AudioManager.MODE_NORMAL
     private var yieldCooldownUntil = 0L
+    private var takeOverGraceUntil = 0L
+    private var disconnectPendingUntil = 0L
     private var mutedForTakeOver = false
 
     private val unmuteTimeout = Runnable { unmuteAfterTakeOver() }
-
-    private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
-        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
-            onAudioActivityChanged()
-        }
-    }
-
-    private val modeListener = AudioManager.OnModeChangedListener { mode ->
-        handler.post {
-            val enteringCall = mode != AudioManager.MODE_NORMAL && lastAudioMode == AudioManager.MODE_NORMAL
-            lastAudioMode = mode
-            if (enteringCall && isActive() && isReadyForAutoTakeOver()) {
-                takeOver(manual = false)
-            }
-        }
-    }
-
-    init {
-        lastMusicActive = audio.isMusicActive
-        lastAudioMode = audio.mode
-        runCatching {
-            audio.registerAudioPlaybackCallback(playbackCallback, handler)
-            playbackRegistered = true
-        }
-        runCatching {
-            audio.addOnModeChangedListener(context.mainExecutor, modeListener)
-            modeRegistered = true
-        }
-    }
+    private val retryPlaybackAfterCooldown = Runnable { retryPendingPlayback() }
 
     fun onConnectedDevices(event: Event.ConnectedDevices) = onMain {
         if (!isActive()) return@onMain
@@ -98,9 +67,19 @@ class SmartRoutingController(
     fun onAudioSource(event: Event.AudioSource) = onMain {
         if (!isActive()) return@onMain
         val selfMac = localMac()
-        val actions = policy.onAudioSource(selfMac, event)
+        val remoteEvent = event.state != 0 && event.mac.isNotEmpty() &&
+            selfMac.isNotEmpty() && !event.mac.equals(selfMac, ignoreCase = true)
+        if (!remoteEvent) takeOverGraceUntil = 0L
+        val suppressYield = remoteEvent && SystemClock.elapsedRealtime() < takeOverGraceUntil
+        val localAudio = isAudioConnected() && SystemClock.elapsedRealtime() >= disconnectPendingUntil
+        val actions = policy.onAudioSource(
+            selfMac,
+            event,
+            localAudioConnected = localAudio,
+            suppressYield = suppressYield,
+        )
         val snap = publishSnapshot(selfMac)
-        DeviceRepository.log("SmartRouting 0x0E: state=${event.state} remote=${snap.audioSourceIsRemote} validMac=${SmartRoutingCodec.isValidMac(selfMac)}")
+        DeviceRepository.log("SmartRouting 0x0E: state=${event.state} remote=${snap.audioSourceIsRemote} audio=$localAudio grace=$suppressYield validMac=${SmartRoutingCodec.isValidMac(selfMac)}")
         dispatch(actions)
     }
 
@@ -129,10 +108,29 @@ class SmartRoutingController(
         if (actions.isEmpty()) {
             val snap = policy.snapshot(selfMac)
             DeviceRepository.log("SmartRouting takeover skipped: manual=$manual audio=$localAudio owns=${snap.ownsConnection} remote=${snap.audioSourceIsRemote} yielded=${snap.yieldedToPeer} blocked=${snap.blockedByReverse}")
-        } else if (!localAudio && actions.any { it is SmartRoutingAction.ConnectAudio }) {
-            muteDuringTakeOver()
+        } else {
+            takeOverGraceUntil = SystemClock.elapsedRealtime() + TAKEOVER_AUDIO_SOURCE_GRACE_MS
+            if (!localAudio && actions.any { it is SmartRoutingAction.ConnectAudio }) {
+                muteDuringTakeOver()
+            }
         }
         dispatch(actions)
+    }
+
+    fun onAudioRouteConnected() = onMain {
+        disconnectPendingUntil = 0L
+        if (!isActive()) return@onMain
+        if (SystemClock.elapsedRealtime() < takeOverGraceUntil) return@onMain
+        val selfMac = localMac()
+        val actions = policy.onLocalAudioConnected(selfMac)
+        if (actions.isEmpty()) return@onMain
+        publishSnapshot(selfMac)
+        DeviceRepository.log("SmartRouting yielding newly connected audio route to active remote source")
+        dispatch(actions)
+    }
+
+    fun onAudioRouteDisconnected() = onMain {
+        disconnectPendingUntil = 0L
     }
 
     fun onAudioRouteActive() = onMain {
@@ -143,35 +141,55 @@ class SmartRoutingController(
 
     fun disconnected() = onMain {
         unmuteAfterTakeOver()
+        handler.removeCallbacks(retryPlaybackAfterCooldown)
         policy.reset()
         yieldCooldownUntil = 0L
+        takeOverGraceUntil = 0L
+        disconnectPendingUntil = 0L
         DeviceRepository.update { it.copy(smartRoutingState = policy.snapshot(localMac())) }
+    }
+
+    fun onHostAudioActivity(musicActive: Boolean, enteringCall: Boolean) = onMain {
+        if (enteringCall) {
+            if (isActive() && isReadyForAutoTakeOver()) {
+                DeviceRepository.log("SmartRouting host call started")
+                takeOver(manual = false)
+            }
+            return@onMain
+        }
+        handleMusicActivity(musicActive)
     }
 
     fun close() {
         closed = true
         unmuteAfterTakeOver()
         handler.removeCallbacksAndMessages(null)
-        if (playbackRegistered) {
-            runCatching { audio.unregisterAudioPlaybackCallback(playbackCallback) }
-            playbackRegistered = false
-        }
-        if (modeRegistered) {
-            runCatching { audio.removeOnModeChangedListener(modeListener) }
-            modeRegistered = false
-        }
     }
 
-    private fun onAudioActivityChanged() {
-        val nowActive = audio.isMusicActive
-        val started = nowActive && !lastMusicActive
-        lastMusicActive = nowActive
-        if (!started) return
+    private fun handleMusicActivity(nowActive: Boolean) {
+        if (!nowActive) {
+            handler.removeCallbacks(retryPlaybackAfterCooldown)
+            return
+        }
         val active = isActive()
-        val cooling = SystemClock.elapsedRealtime() < yieldCooldownUntil
+        val remainingCooldown = yieldCooldownUntil - SystemClock.elapsedRealtime()
+        val cooling = remainingCooldown > 0
         val ready = isReadyForAutoTakeOver()
-        DeviceRepository.log("SmartRouting playback started: active=$active cooling=$cooling ready=$ready")
-        if (!active || cooling || !ready) return
+        DeviceRepository.log("SmartRouting host playback started: active=$active cooling=$cooling ready=$ready")
+        if (!active || !ready) return
+        if (cooling) {
+            handler.removeCallbacks(retryPlaybackAfterCooldown)
+            handler.postDelayed(retryPlaybackAfterCooldown, remainingCooldown + COOLDOWN_RETRY_MARGIN_MS)
+            return
+        }
+        takeOver(manual = false)
+    }
+
+    private fun retryPendingPlayback() {
+        if (closed || !audio.isMusicActive) return
+        if (!isActive() || !isReadyForAutoTakeOver()) return
+        if (SystemClock.elapsedRealtime() < yieldCooldownUntil) return
+        DeviceRepository.log("SmartRouting retrying playback takeover after cooldown")
         takeOver(manual = false)
     }
 
@@ -202,15 +220,21 @@ class SmartRoutingController(
             when (action) {
                 is SmartRoutingAction.Send -> asyncActions += action
                 SmartRoutingAction.PauseLocalMedia -> {
-                    yieldCooldownUntil = SystemClock.elapsedRealtime() + YIELD_COOLDOWN_MS
-                    pauseLocalMedia()
+                    handler.removeCallbacks(retryPlaybackAfterCooldown)
+                    if (pauseLocalMedia()) {
+                        yieldCooldownUntil = SystemClock.elapsedRealtime() + YIELD_COOLDOWN_MS
+                    }
                 }
                 SmartRoutingAction.DisconnectAudio -> {
                     unmuteAfterTakeOver()
-                    yieldCooldownUntil = SystemClock.elapsedRealtime() + YIELD_COOLDOWN_MS
+                    takeOverGraceUntil = 0L
+                    disconnectPendingUntil = SystemClock.elapsedRealtime() + DISCONNECT_PENDING_MS
                     asyncActions += action
                 }
-                SmartRoutingAction.ConnectAudio -> asyncActions += action
+                SmartRoutingAction.ConnectAudio -> {
+                    disconnectPendingUntil = 0L
+                    asyncActions += action
+                }
                 is SmartRoutingAction.YieldedToPeer -> {
                     val peer = action.peerHint ?: strings(R.string.smart_routing_other_device)
                     DeviceRepository.log(strings(R.string.smart_routing_yielded_log, peer))
@@ -248,13 +272,14 @@ class SmartRoutingController(
         }
     }
 
-    private fun pauseLocalMedia() {
-        if (!audio.isMusicActive) return
+    private fun pauseLocalMedia(): Boolean {
+        if (!audio.isMusicActive) return false
         val now = SystemClock.uptimeMillis()
         runCatching {
             audio.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
             audio.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
         }
+        return true
     }
 
     private fun muteDuringTakeOver() {
@@ -284,7 +309,10 @@ class SmartRoutingController(
     }
 
     companion object {
-        private const val YIELD_COOLDOWN_MS = 3_000L
+        private const val YIELD_COOLDOWN_MS = 1_200L
+        private const val COOLDOWN_RETRY_MARGIN_MS = 50L
+        private const val DISCONNECT_PENDING_MS = 1_500L
+        private const val TAKEOVER_AUDIO_SOURCE_GRACE_MS = 1_500L
         private const val CONNECT_AFTER_HIJACK_MS = 30L
         private const val UNMUTE_SETTLE_MS = 120L
         private const val TAKEOVER_MUTE_TIMEOUT_MS = 2_500L

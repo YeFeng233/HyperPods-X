@@ -48,7 +48,11 @@ import kotlinx.coroutines.withTimeoutOrNull
  * The app's side of the Bluetooth host's state hub. Receives native AACP reports and pushes
  * control state and proximity keys back to the hub.
  */
-class HubClient(context:Context,private val onLid:(event:Int,popup:Int)->Unit) : ControlSession.Host {
+class HubClient(
+    context:Context,
+    private val onLid:(event:Int,popup:Int)->Unit,
+    private val onAudioActivity:(musicActive:Boolean,enteringCall:Boolean)->Unit={ _, _ -> },
+) : ControlSession.Host {
     private val strings = context.stringResolver()
     private val context=context.applicationContext
     private val main=Handler(Looper.getMainLooper())
@@ -91,6 +95,10 @@ class HubClient(context:Context,private val onLid:(event:Int,popup:Int)->Unit) :
                     HubWire.ON_STATE -> DeviceRepository.hub(HubBundles.State.from(payload))
                     HubWire.ON_LID -> onLid(payload.getInt("event"),HubBundles.lidPopup(payload))
                     HubWire.ON_AACP -> receiveAacp(binder, HubBundles.AacpPacket.from(payload))
+                    HubWire.ON_AUDIO_ACTIVITY -> onAudioActivity(
+                        payload.getBoolean("musicActive", false),
+                        payload.getBoolean("enteringCall", false),
+                    )
                 }
             }
             return true

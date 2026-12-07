@@ -258,17 +258,54 @@ class SmartRoutingPolicy {
         return emptyList()
     }
 
-    fun onAudioSource(selfMac: String, event: Event.AudioSource): List<SmartRoutingAction> {
+    fun onAudioSource(
+        selfMac: String,
+        event: Event.AudioSource,
+        localAudioConnected: Boolean = true,
+        suppressYield: Boolean = false,
+    ): List<SmartRoutingAction> {
+        val normalizedSelf = selfMac.uppercase()
+        val wasRemoteActive = audioSourceState != 0 && audioSourceMac.isNotEmpty() &&
+            normalizedSelf.isNotEmpty() && !audioSourceMac.equals(normalizedSelf, ignoreCase = true)
         audioSourceState = event.state
         audioSourceMac = event.mac.uppercase()
-        val normalizedSelf = selfMac.uppercase()
         val remoteActive = event.state != 0 && audioSourceMac.isNotEmpty() &&
             normalizedSelf.isNotEmpty() && !audioSourceMac.equals(normalizedSelf, ignoreCase = true)
-        if (remoteActive && ownsConnection == true) {
+        if (!remoteActive || suppressYield) return emptyList()
+
+        val previouslyOwned = ownsConnection
+        val actions = mutableListOf<SmartRoutingAction>()
+        if (previouslyOwned == true) {
             ownsConnection = false
-            return listOf(SmartRoutingAction.Send(listOf(SmartRoutingCodec.ownsConnection(false))))
+            actions += SmartRoutingAction.Send(listOf(SmartRoutingCodec.ownsConnection(false)))
         }
-        return emptyList()
+        val shouldDisconnect = previouslyOwned == true || (localAudioConnected && (!yieldedToPeer || !wasRemoteActive))
+        if (shouldDisconnect) {
+            yieldedToPeer = true
+            val hint = knownPeers[audioSourceMac] ?: knownPeers.values.firstOrNull { !it.isNullOrBlank() }
+            actions += SmartRoutingAction.PauseLocalMedia
+            actions += SmartRoutingAction.DisconnectAudio
+            actions += SmartRoutingAction.YieldedToPeer(hint, reversed = false)
+        }
+        return actions
+    }
+
+    fun onLocalAudioConnected(selfMac: String): List<SmartRoutingAction> {
+        val normalizedSelf = selfMac.uppercase()
+        val remoteActive = audioSourceState != 0 && audioSourceMac.isNotEmpty() &&
+            normalizedSelf.isNotEmpty() && !audioSourceMac.equals(normalizedSelf, ignoreCase = true)
+        if (!remoteActive || ownsConnection == true) return emptyList()
+        val previouslyYielded = yieldedToPeer
+        yieldedToPeer = true
+        val actions = mutableListOf<SmartRoutingAction>(
+            SmartRoutingAction.PauseLocalMedia,
+            SmartRoutingAction.DisconnectAudio,
+        )
+        if (!previouslyYielded) {
+            val hint = knownPeers[audioSourceMac] ?: knownPeers.values.firstOrNull { !it.isNullOrBlank() }
+            actions += SmartRoutingAction.YieldedToPeer(hint, reversed = false)
+        }
+        return actions
     }
 
     fun onSmartRouting(event: Event.SmartRouting): List<SmartRoutingAction> {

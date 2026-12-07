@@ -269,6 +269,7 @@ public final class HyperPodsModule extends XposedModule {
             BluetoothAudioCodecTypes.installSoftwareFormat(this);
             installXaplWorkaround(loader, config);
             installAvrcpVolumeHook(loader);
+            installYieldIncomingGuard(loader);
             Class<?> a2dp = Class.forName("com.android.bluetooth.a2dp.A2dpService", false, loader);
             Method codec = a2dp.getDeclaredMethod("codecConfigUpdated",
                 BluetoothDevice.class, android.bluetooth.BluetoothCodecStatus.class, boolean.class);
@@ -364,6 +365,39 @@ public final class HyperPodsModule extends XposedModule {
         } catch (Throwable error) {
             moduleLog(Log.WARN, "HyperPods-Audio", "AVRCP absolute volume sync hook unavailable", error);
         }
+    }
+
+    private void installYieldIncomingGuard(ClassLoader loader) {
+        String[] serviceClasses = {
+            "com.android.bluetooth.a2dp.A2dpService",
+            "com.android.bluetooth.hfp.HeadsetService",
+        };
+        int hooked = 0;
+        for (String className : serviceClasses) {
+            try {
+                Class<?> serviceClass = Class.forName(className, false, loader);
+                for (Method method : serviceClass.getDeclaredMethods()) {
+                    if (!"okToConnect".equals(method.getName())) continue;
+                    Class<?>[] params = method.getParameterTypes();
+                    if (params.length < 2 || params[0] != BluetoothDevice.class || params[1] != boolean.class) continue;
+                    hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                        Object rawDevice = chain.getArg(0);
+                        Object rawOutgoing = chain.getArg(1);
+                        if (rawDevice instanceof BluetoothDevice device && audioHost != null) {
+                            boolean outgoing = Boolean.TRUE.equals(rawOutgoing);
+                            if (audioHost.shouldBlockIncomingAudioProfile(device, outgoing)) {
+                                return false;
+                            }
+                        }
+                        return chain.proceed();
+                    });
+                    hooked++;
+                }
+            } catch (Throwable error) {
+                moduleLog(Log.WARN, "HyperPods-Audio", "Incoming profile guard unavailable for " + className, error);
+            }
+        }
+        moduleLog(Log.INFO, "HyperPods-Audio", "Installed Smart Routing incoming profile guard hooks=" + hooked, null);
     }
 
     private void startAudioHost() {

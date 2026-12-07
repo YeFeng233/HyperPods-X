@@ -277,7 +277,15 @@ class ControlSession(
     }
 
     private fun restartNativeSettings(current: Transport.Native) {
-        if (transport !== current || hub.nativeAacp.value !== current.link || !current.reopening.compareAndSet(false, true)) return
+        if (transport !== current || hub.nativeAacp.value !== current.link) return
+        val state = DeviceRepository.state.value
+        val smartRoutingStandby = state.vendorSpoof && state.smartRouting &&
+            (audio == false || state.smartRoutingState.yieldedToPeer || state.smartRoutingState.audioSourceIsRemote)
+        if (smartRoutingStandby) {
+            DeviceRepository.log("Skipped native AACP readback restart during Smart Routing standby")
+            return
+        }
+        if (!current.reopening.compareAndSet(false, true)) return
         val deadline = prepareReadback(current)
         if (!hub.restartNativeAacp(current.link)) {
             commands.cancelReadback(current.sequence)

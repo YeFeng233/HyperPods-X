@@ -16,6 +16,8 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
+import android.media.AudioPlaybackConfiguration;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
@@ -99,6 +101,11 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     // Main thread only.
     private HubBundles.State announced = HubBundles.State.EMPTY;
     private boolean notifyPending;
+    private AudioManager audio;
+    private AudioManager.AudioPlaybackCallback audioPlaybackCallback;
+    private AudioManager.OnModeChangedListener audioModeListener;
+    private boolean lastMusicActive;
+    private int lastAudioMode = AudioManager.MODE_NORMAL;
 
     static HubHost install(HyperPodsModule module, Context context, SharedPreferences preferences) throws Exception {
         HubHost host = new HubHost(context, preferences);
@@ -148,6 +155,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             DiagnosticLog.w(TAG, "Native AACP bridge unavailable", error);
         }
         instance = host;
+        host.startAudioMonitor();
         host.widget.start();
         host.scan.start();
         host.sight();
@@ -311,6 +319,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         receiver = null;
         capabilityReceiver = null;
         if (nativeAacp != null) nativeAacp.close();
+        stopAudioMonitor();
         unlinkCallback();
         scan.close();
         lid.close();
@@ -577,6 +586,72 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         reader.changed();
         widget.update(current);
         callApp(HubWire.ON_STATE, current.toBundle());
+    }
+
+    private void startAudioMonitor() {
+        AudioManager manager = context.getSystemService(AudioManager.class);
+        if (manager == null) return;
+        audio = manager;
+        lastMusicActive = manager.isMusicActive();
+        lastAudioMode = manager.getMode();
+        AudioManager.AudioPlaybackCallback playback = new AudioManager.AudioPlaybackCallback() {
+            @Override public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
+                if (closed || !ReloadLifecycle.isActive()) return;
+                boolean nowActive = manager.isMusicActive();
+                if (nowActive == lastMusicActive) return;
+                lastMusicActive = nowActive;
+                if (!isSmartRoutingEnabled()) return;
+                notifyAudioActivity(nowActive, false);
+            }
+        };
+        AudioManager.OnModeChangedListener mode = nextMode -> main.post(() -> {
+            if (closed || !ReloadLifecycle.isActive()) return;
+            boolean enteringCall = nextMode != AudioManager.MODE_NORMAL && lastAudioMode == AudioManager.MODE_NORMAL;
+            lastAudioMode = nextMode;
+            if (!enteringCall || !isSmartRoutingEnabled()) return;
+            notifyAudioActivity(manager.isMusicActive(), true);
+        });
+        try {
+            manager.registerAudioPlaybackCallback(playback, main);
+            audioPlaybackCallback = playback;
+        } catch (RuntimeException error) {
+            DiagnosticLog.w(TAG, "Host audio playback monitor unavailable", error);
+        }
+        try {
+            manager.addOnModeChangedListener(context.getMainExecutor(), mode);
+            audioModeListener = mode;
+        } catch (RuntimeException error) {
+            DiagnosticLog.w(TAG, "Host audio mode monitor unavailable", error);
+        }
+    }
+
+    private void stopAudioMonitor() {
+        AudioManager manager = audio;
+        audio = null;
+        if (manager == null) return;
+        if (audioPlaybackCallback != null) {
+            try { manager.unregisterAudioPlaybackCallback(audioPlaybackCallback); }
+            catch (RuntimeException ignored) {}
+            audioPlaybackCallback = null;
+        }
+        if (audioModeListener != null) {
+            try { manager.removeOnModeChangedListener(audioModeListener); }
+            catch (RuntimeException ignored) {}
+            audioModeListener = null;
+        }
+    }
+
+    private boolean isSmartRoutingEnabled() {
+        return !closed && ReloadLifecycle.isActive()
+            && preferences.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false)
+            && preferences.getBoolean("smart_routing", false);
+    }
+
+    private void notifyAudioActivity(boolean musicActive, boolean enteringCall) {
+        Bundle payload = new Bundle();
+        payload.putBoolean("musicActive", musicActive);
+        payload.putBoolean("enteringCall", enteringCall);
+        callApp(HubWire.ON_AUDIO_ACTIVITY, payload);
     }
 
     private void callApp(int code, Bundle payload) {
