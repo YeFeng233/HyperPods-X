@@ -187,7 +187,7 @@ private fun ControlSetting(spec: ControlSpec, state: PodsState, navigate: (Strin
     val pending = spec.id in state.pending
     val enabled = SettingsCatalog.controlEnabled(state, spec)
     if (spec.range != null) {
-        val submitted = if (pending) PodsService.pendingControlValue(spec.id) else null
+        val submitted = if (pending) DeviceRepository.pendingControlValue(spec.id) else null
         var draft by remember(state.address, spec.id, current, pending, submitted) {
             mutableFloatStateOf((if (pending) submitted ?: current else current).toFloat())
         }
@@ -200,13 +200,13 @@ private fun ControlSetting(spec: ControlSpec, state: PodsState, navigate: (Strin
                 valueRange = spec.range.first.toFloat()..spec.range.last.toFloat(),
                 onValueChangeFinished = {
                     val target = draft.toInt().coerceIn(spec.range)
-                    if (enabled && target != current) PodsService.setControl(spec.id, target)
+                    if (enabled && target != current) DeviceRepository.setControl(spec.id, target)
                 })
         }
     } else if (spec.toggle) {
         val title = SettingsCatalog.toggleTitle(spec, strings)
         ToggleRow(title, "", current == 1, enabled) {
-            PodsService.setControl(spec.id, if (it) 1 else 2)
+            DeviceRepository.setControl(spec.id, if (it) 1 else 2)
         }
     } else RowItem(strings(spec.titleRes), enabled = enabled, value = spec.choices.firstOrNull { it.value == current }?.let { strings(it.labelRes) } ?: "—") {
         navigate(SettingsCatalog.controlRoute(spec.id))
@@ -222,7 +222,7 @@ private fun ControlChoices(state: PodsState, id: Int?, title: String? = null, la
     val content: @Composable ColumnScope.() -> Unit = {
         spec.choices.forEachIndexed { index, choice ->
             GlasmioListRow(title = labels[choice.value] ?: strings(choice.labelRes),
-                onClick = { if (choice.value != current) PodsService.setControl(spec.id, choice.value) },
+                onClick = { if (choice.value != current) DeviceRepository.setControl(spec.id, choice.value) },
                 enabled = enabled, showTopSeparator = index > 0, showDisclosure = false,
                 trailing = { if (current == choice.value) SfIcon("checkmark", null, size = 17.dp, tint = GlasmioTheme.colors.accent) })
         }
@@ -245,7 +245,7 @@ private fun LazyListScope.SpatialSettings(state: PodsState, strings: Strings) {
                         SpatialMode.HEAD_TRACKING -> presentation.trackingEnabled
                     }
                     GlasmioListRow(option.label(strings), enabled = enabled, showDisclosure = false, showTopSeparator = index > 0,
-                        onClick = { PodsService.spatialMode(option) },
+                        onClick = { DeviceRepository.spatialMode(option) },
                         trailing = { if (presentation.selected == option) SfIcon("checkmark", null, size = 17.dp, tint = GlasmioTheme.colors.accent) })
                 }
             }
@@ -265,11 +265,11 @@ private fun LazyListScope.SpatialSettings(state: PodsState, strings: Strings) {
                             else -> strings(R.string.calibration_prepare_ios, direction)
                         }, style = GlasmioTheme.textStyles.body)
                     }
-                    RowItem(if (spatial.collecting) strings(R.string.finish_step) else strings(R.string.start), enabled = !spatial.calibrationPreparing) { PodsService.spatialCalibrate() }
-                    RowItem(strings(R.string.cancel_calibration)) { PodsService.spatialCancelCalibration() }
+                    RowItem(if (spatial.collecting) strings(R.string.finish_step) else strings(R.string.start), enabled = !spatial.calibrationPreparing) { DeviceRepository.spatialCalibrate() }
+                    RowItem(strings(R.string.cancel_calibration)) { DeviceRepository.spatialCancelCalibration() }
                 } else {
-                    RowItem(if (spatial.calibrated) strings(R.string.recalibrate) else strings(R.string.three_axis_calibration), enabled = ready && !tracking) { PodsService.spatialBeginCalibration() }
-                    RowItem(strings(R.string.recenter_facing_phone), enabled = spatial.nativeActive && !spatial.trackingStarting) { PodsService.spatialRecenter() }
+                    RowItem(if (spatial.calibrated) strings(R.string.recalibrate) else strings(R.string.three_axis_calibration), enabled = ready && !tracking) { DeviceRepository.spatialBeginCalibration() }
+                    RowItem(strings(R.string.recenter_facing_phone), enabled = spatial.nativeActive && !spatial.trackingStarting) { DeviceRepository.spatialRecenter() }
                 }
             }
             if (!spatial.calibrated) SettingsFootnote(strings(R.string.calibration_first_tracking_footnote))
@@ -282,12 +282,12 @@ private fun LazyListScope.SpatialSettings(state: PodsState, strings: Strings) {
 private fun EqualizerSettings(state: PodsState) {
     val strings = rememberStrings()
     val confirmed = state.equalizer?.takeIf { it.size >= 4 } ?: return
-    val busy = PodsService.EQ_COMMAND in state.pending
-    val enabled = SettingsCatalog.controlEnabled(state, PodsService.EQ_COMMAND)
+    val busy = DeviceRepository.EQ_COMMAND in state.pending
+    val enabled = SettingsCatalog.controlEnabled(state, DeviceRepository.EQ_COMMAND)
     var draft by remember(confirmed, busy) { mutableStateOf(confirmed) }
     Section(strings(R.string.equalizer)) {
         ToggleRow(strings(R.string.custom_equalizer), "", confirmed[0] == 2, enabled) {
-            PodsService.setEqualizer(listOf(if (it) 2 else 1) + confirmed.drop(1))
+            DeviceRepository.setEqualizer(listOf(if (it) 2 else 1) + confirmed.drop(1))
         }
         if (confirmed[0] == 2) Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             listOf(strings(R.string.eq_bass), strings(R.string.eq_mids), strings(R.string.eq_treble)).forEachIndexed { index, label ->
@@ -295,7 +295,7 @@ private fun EqualizerSettings(state: PodsState) {
                     Text(label, style = GlasmioTheme.textStyles.body)
                     GlasmioSlider(draft[index + 1].toFloat(), { value -> draft = draft.toMutableList().also { it[index + 1] = value.toInt() } },
                         enabled = enabled, valueRange = 0f..100f,
-                        onValueChangeFinished = { PodsService.setEqualizer(draft) })
+                        onValueChangeFinished = { DeviceRepository.setEqualizer(draft) })
                 }
             }
         }
@@ -326,7 +326,7 @@ private fun CallControlChoices(state: PodsState, action: String) {
                 enabled = SettingsCatalog.controlEnabled(state, 0x24),
                 onClick = {
                     val endWithOnePress = if (action == "end") index == 0 else index == 1
-                    PodsService.setCallControl(endWithOnePress)
+                    DeviceRepository.setCallControl(endWithOnePress)
                 }, trailing = { if (selected) SfIcon("checkmark", null, size = 17.dp, tint = GlasmioTheme.colors.accent) })
         }
     }
@@ -397,8 +397,8 @@ private fun LazyListScope.ModuleSettings(state: PodsState, onOverlay: () -> Unit
                 "previews" -> SettingsCard {
                     section.items.forEach { key ->
                         when (key) {
-                            "batteryPreview" -> RowItem(SettingsCatalog.moduleLabel(key)) { PodsService.previewPopup() }
-                            "islandPreview" -> if (state.nativePopup) RowItem(SettingsCatalog.moduleLabel(key)) { PodsService.previewIsland() }
+                            "batteryPreview" -> RowItem(SettingsCatalog.moduleLabel(key)) { DeviceRepository.previewPopup() }
+                            "islandPreview" -> if (state.nativePopup) RowItem(SettingsCatalog.moduleLabel(key)) { DeviceRepository.previewIsland() }
                         }
                     }
                 }
@@ -466,7 +466,7 @@ private fun LazyListScope.ConnectionSettings(state: PodsState, onConnect: () -> 
             ToggleRow(strings(R.string.auto_connect), strings(R.string.auto_connect_description), state.autoConnect,
                 onChange = DeviceRepository::setAutoConnect)
             RowItem(strings(R.string.system_bluetooth), action = onSystemBluetooth)
-            RowItem(if (state.running) strings(R.string.reconnect) else strings(R.string.connect_earbuds)) { if (state.running) PodsService.reconnect() else onConnect() }
+            RowItem(if (state.running) strings(R.string.reconnect) else strings(R.string.connect_earbuds)) { if (state.running) DeviceRepository.reconnect() else onConnect() }
         }
     }
     item("multipoint") {
@@ -486,7 +486,7 @@ private fun LazyListScope.ConnectionSettings(state: PodsState, onConnect: () -> 
             )
             if (state.address.isNotBlank() && state.vendorSpoof && state.smartRouting) {
                 RowItem(strings(R.string.smart_routing_take_over)) {
-                    PodsService.smartRoutingTakeOver(reverse = state.smartRoutingState.blockedByReverse)
+                    DeviceRepository.smartRoutingTakeOver(reverse = state.smartRoutingState.blockedByReverse)
                 }
             }
         }

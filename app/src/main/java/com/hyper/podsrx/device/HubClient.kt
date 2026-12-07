@@ -50,8 +50,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 class HubClient(
     context:Context,
-    private val onLid:(event:Int,popup:Int)->Unit,
-    private val onAacpPacket:(ByteArray)->Unit={},
+    private val onLid:(event:Int,popup:Int)->Unit = { _, _ -> },
 ) {
     private val strings = context.stringResolver()
     private val context=context.applicationContext
@@ -60,7 +59,6 @@ class HubClient(
     @OptIn(ExperimentalCoroutinesApi::class)
     private val dispatcher=Dispatchers.IO.limitedParallelism(1)
     private val scope=CoroutineScope(SupervisorJob()+dispatcher)
-    private val controlBatteries=MutableStateFlow<List<Battery>>(emptyList())
     @Volatile private var hub:IBinder?=null
     private var hubDeath:IBinder.DeathRecipient?=null
     private val callbackLock = Any()
@@ -84,7 +82,6 @@ class HubClient(
                 when(code) {
                     HubWire.ON_STATE -> DeviceRepository.hub(HubBundles.State.from(payload))
                     HubWire.ON_LID -> onLid(payload.getInt("event"),HubBundles.lidPopup(payload))
-                    HubWire.ON_AACP -> HubBundles.AacpPacket.from(payload).packet()?.let(onAacpPacket)
                     HubWire.ON_MESSAGE -> handleHostMessage(HubBundles.HostMessage.from(payload))
                 }
             }
@@ -96,6 +93,10 @@ class HubClient(
         when (msg.code()) {
             HubWire.MSG_CONTROL_TIMEOUT -> DeviceRepository.message(R.string.setting_unconfirmed, msg.arg())
             HubWire.MSG_CONTROL_REJECTED -> DeviceRepository.message(R.string.setting_not_writable)
+            HubWire.MSG_SPATIAL_CALIBRATED -> DeviceRepository.message(R.string.calibration_saved)
+            HubWire.MSG_SPATIAL_RECENTERED -> DeviceRepository.message(R.string.recentered)
+            HubWire.MSG_SPATIAL_SELF_CHECK_OK -> DeviceRepository.message(R.string.bridge_self_test_passed)
+            HubWire.MSG_SPATIAL_SELF_CHECK_FAILED -> DeviceRepository.message(R.string.bridge_self_test_not_passed)
         }
     }
 
@@ -107,6 +108,13 @@ class HubClient(
             }
             call(binder, HubWire.SET_CONTROL, HubBundles.SetControl(id, values).toBundle())
         }
+    }
+
+    suspend fun sendControlSync(id: Int, values: IntArray): Boolean = withContext(dispatcher) {
+        val binder = hub ?: handshake() ?: return@withContext false
+        runCatching {
+            transact(binder, HubWire.SET_CONTROL, HubBundles.SetControl(id, values).toBundle()).first == HubWire.OK
+        }.getOrDefault(false)
     }
 
     fun setEqualizer(values: IntArray) {
@@ -140,17 +148,32 @@ class HubClient(
         }
     }
 
-    fun writeAacpPacket(packet: ByteArray): Boolean {
-        val binder = hub ?: return false
-        val addr = DeviceRepository.state.value.address
-        val request = HubBundles.AacpPacket(0L, addr, true, packet)
-        return runCatching { transact(binder, HubWire.WRITE_AACP, request.toBundle()).first == HubWire.OK }
-            .getOrDefault(false)
+    fun unbindDevice() {
+        scope.launch {
+            val binder = hub ?: return@launch
+            call(binder, HubWire.UNBIND_DEVICE, Bundle())
+        }
     }
 
-    suspend fun retireStandby(): Boolean = withContext(dispatcher) {
-        val binder = hub ?: return@withContext false
-        runCatching { transact(binder, HubWire.RETIRE_STANDBY, Bundle()).first == HubWire.OK }.getOrDefault(false)
+    fun spatialSelectMode(mode: Int) {
+        scope.launch {
+            val binder = hub ?: return@launch
+            call(binder, HubWire.SPATIAL_SELECT_MODE, Bundle().apply { putInt("mode", mode) })
+        }
+    }
+
+    fun spatialCalibrationCmd(action: Int, matrix: FloatArray? = null) {
+        scope.launch {
+            val binder = hub ?: return@launch
+            call(binder, HubWire.SPATIAL_CALIBRATION_CMD, HubBundles.SpatialCalibrationCmd(action, matrix).toBundle())
+        }
+    }
+
+    fun spatialRefresh() {
+        scope.launch {
+            val binder = hub ?: return@launch
+            call(binder, HubWire.SPATIAL_REFRESH, Bundle())
+        }
     }
 
     private val readyReceiver=object:BroadcastReceiver() {
@@ -163,14 +186,7 @@ class HubClient(
     init {
         this.context.registerReceiver(readyReceiver,IntentFilter(HubWire.READY),Context.RECEIVER_EXPORTED)
         scope.launch{connect()}
-        scope.launch {
-            combine(DeviceRepository.state,controlBatteries){s,batteries->controlKey(s,batteries)}
-                .distinctUntilChanged().collect{pushControl()}
-        }
     }
-
-    /** The control channel's latest battery report, kept raw so the hub merges it by its own rules. */
-    fun controlBatteries(values:List<Battery>) { controlBatteries.value=values }
 
     fun pushKeys() { scope.launch{sendKeys()} }
 
@@ -283,7 +299,6 @@ class HubClient(
         DeviceRepository.hub(HubBundles.State.from(reply))
         DeviceRepository.log(strings(R.string.bluetooth_hub_connected))
         sendKeys()
-        pushControl()
         refreshDiagnostics()
         // A restarted host's processes report their hooks a moment after it comes up.
         scope.launch{delay(DIAGNOSTICS_SETTLE_MS);refreshDiagnostics()}
@@ -336,11 +351,6 @@ class HubClient(
         if(binder!=null&&recipient!=null)runCatching{binder.unlinkToDeath(recipient,0)}
     }
 
-    private fun pushControl() {
-        val binder=hub?:return
-        call(binder,HubWire.PUSH_CONTROL,control(DeviceRepository.state.value,controlBatteries.value).toBundle())
-    }
-
     private fun sendKeys() {
         val binder=hub?:return
         val address=DeviceRepository.state.value.address
@@ -381,37 +391,16 @@ class HubClient(
         private const val HANDSHAKE_TIMEOUT_MS=3000L
         private const val DIAGNOSTICS_SETTLE_MS=3000L
 
+        /** Reads the host's live state snapshot without starting an app service. */
+        internal fun readState(context: Context): HubBundles.State? = runCatching {
+            context.contentResolver.call(STATE_URI, HubWire.STATE_METHOD, null, null)?.let(HubBundles.State::from)
+        }.getOrNull()
+
         /** Reads the host's battery ledger when the app's foreground service is stopped. */
         internal fun readBatteries(context: Context, address: String): Map<Int, Reading> {
             if (address.isBlank()) return emptyMap()
-            val state = runCatching {
-                context.contentResolver.call(STATE_URI, HubWire.STATE_METHOD, null, null)?.let(HubBundles.State::from)
-            }.getOrNull()
+            val state = readState(context)
             return state?.takeIf { it.address.equals(address, ignoreCase = true) }?.readings.orEmpty()
         }
-
-        /** Everything [control] reads, so an unrelated state change pushes nothing. */
-        private fun controlKey(s:PodsState,batteries:List<Battery>):List<Any?> = listOf(
-            s.address,s.connected,s.model,s.name,s.firmware,batteries,
-            HubBundles.Control.PANEL_CONTROLS.map{s.controls[it] ?: if (s.canWakeControl) s.cachedControls[it] else null},
-            0x0d in s.pending,s.controlRefreshUntil,
-            s.spatial.route,s.spatial.mode,s.spatial.available,s.spatial.nativeModePending,s.spatial.calibrated,
-            s.wearing?.inEarCount,s.canWakeControl)
-
-        /** The same panel shape FrameworkBridge writes to the panel_* preferences. */
-        fun control(s:PodsState,batteries:List<Battery>):HubBundles.Control = HubBundles.Control(
-            s.connected,s.model,s.name,s.firmware,batteries,
-            HubBundles.Control.PANEL_CONTROLS.asList().mapNotNull{id->
-                (s.controls[id] ?: if (s.canWakeControl) s.cachedControls[id] else null)?.let{values->id to values.toIntArray()}
-            }.toMap(),
-            0x0d in s.pending,s.controlRefreshUntil,s.spatial.route,
-            when (s.spatial.mode) {
-                SpatialMode.OFF -> SpatialWire.MODE_OFF
-                SpatialMode.FIXED -> SpatialWire.MODE_FIXED
-                SpatialMode.HEAD_TRACKING -> SpatialWire.MODE_HEAD_TRACKING
-                null -> SpatialWire.MODE_UNKNOWN
-            },
-            s.spatial.bridge&&s.spatial.available&&s.spatial.route,s.spatial.nativeModePending,s.spatial.calibrated,
-            s.wearing?.inEarCount?:-1)
     }
 }

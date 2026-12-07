@@ -119,7 +119,7 @@ final class SpatialHost extends Binder {
             long age = SystemClock.elapsedRealtime() - intent.getLongExtra("created", 0);
             int callerUid = getSentFromUid();
             boolean isBluetoothHub = callerUid == Process.BLUETOOTH_UID && HubWire.HOST.equals(getSentFromPackage());
-            if (age < 0 || age > 1000 || (callerUid != appUid && !isBluetoothHub)) return;
+            if (age < 0 || age > 1000 || !isBluetoothHub) return;
             Bundle result = new Bundle();
             result.putBinder("bridge", SpatialHost.this);
             setResultExtras(result);
@@ -894,8 +894,7 @@ final class SpatialHost extends Binder {
 
     @Override protected boolean onTransact(int operation, Parcel data, Parcel reply, int flags) throws RemoteException {
         if (operation == INTERFACE_TRANSACTION) return super.onTransact(operation, data, reply, flags);
-        int callerUid = Binder.getCallingUid();
-        if (callerUid != appUid && callerUid != Process.BLUETOOTH_UID) throw new SecurityException("Unsupported caller");
+        if (Binder.getCallingUid() != Process.BLUETOOTH_UID) throw new SecurityException("Unsupported caller");
         data.enforceInterface(SpatialWire.DESCRIPTOR);
         Bundle request = data.readBundle(getClass().getClassLoader());
         data.enforceNoDataAvail();

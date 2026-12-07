@@ -17,15 +17,18 @@ import com.hyper.podsrx.hook.HeadsetModels
 import com.hyper.podsrx.hook.HubBundles
 import com.hyper.podsrx.hook.HubWire
 import com.hyper.podsrx.hook.LogRedactor
+import com.hyper.podsrx.hook.SpatialWire
 import com.hyper.podsrx.i18n.Strings
 import com.hyper.podsrx.i18n.UiText
 import com.hyper.podsrx.i18n.stringResolver
 import com.hyper.podsrx.i18n.text
 import com.hyper.podsrx.protocol.Battery
 import com.hyper.podsrx.protocol.BatteryLedger
+import com.hyper.podsrx.protocol.ControlCommands
 import com.hyper.podsrx.protocol.Event
 import com.hyper.podsrx.protocol.Reading
 import com.hyper.podsrx.protocol.SmartRoutingSnapshot
+import com.hyper.podsrx.protocol.WearState
 import com.hyper.podsrx.protocol.content
 import java.io.File
 import java.util.concurrent.Executors
@@ -127,12 +130,15 @@ data class PodsState(
         HubBundles.SCAN_LIVE->strings(R.string.scan_live);HubBundles.SCAN_IDLE->strings(R.string.scan_power_saving);else->strings(R.string.scan_stopped)}}?:hubStatus.resolve(strings)
 }
 object DeviceRepository {
+    const val EQ_COMMAND = ControlCommands.EQUALIZER
     private const val EXTERNAL_BRIDGE_ENABLED = "externalBridgeEnabled"
     private val strings get() = app.stringResolver()
     lateinit var app: Application
         private set
     lateinit var keys: SecureKeys
         private set
+    @Volatile private var hubClient: HubClient? = null
+    @Volatile private var spatialPlayer: SpatialAudio? = null
     private val mutable = MutableStateFlow(PodsState())
     val state = mutable.asStateFlow()
     /** App pages on screen; the spatial bridge follows the host only while one is. */
@@ -150,11 +156,17 @@ object DeviceRepository {
         FrameworkBridge.publish()
         foregroundHandler.removeCallbacks(foregroundHeartbeat)
         if (pagesVisible.value > 0) foregroundHandler.postDelayed(foregroundHeartbeat, 5_000)
-        if(visible){PodsService.spatialRefresh();PodsService.refreshHubDiagnostics();PodsService.wakeForStealth()}
+        if(visible){
+            ensureHubClient()
+            hubClient?.spatialRefresh()
+            hubClient?.refreshDiagnostics()
+            hubClient?.stealthWake()
+        }
     }
     fun initialize(application: Application) {
         app = application
         keys = SecureKeys(app)
+        spatialPlayer = SpatialAudio(app)
         val p = app.getSharedPreferences("app", Context.MODE_PRIVATE)
         val addr = p.getString("address", "")!!
         val savedModel = p.getString("model", "").orEmpty()
@@ -208,7 +220,7 @@ object DeviceRepository {
         val cleaned = name.trim()
         val address = state.value.address
         if (cleaned.isEmpty() || cleaned.length > HubWire.MAX_ALIAS_LENGTH || address.isBlank() || !permissionsGranted()) return false
-        if (!PodsService.setAlias(address, cleaned)) {
+        if (!setAlias(address, cleaned)) {
             message(R.string.rename_failed)
             return false
         }
@@ -235,6 +247,11 @@ object DeviceRepository {
         FrameworkBridge.publish()
         start()
     }
+    @Synchronized fun ensureHubClient(): HubClient {
+        hubClient?.let { return it }
+        return HubClient(app).also { hubClient = it }
+    }
+
     fun start() {
         if (!permissionsGranted()) { message(R.string.grant_nearby_permission); return }
         if (state.value.address.isEmpty()) {
@@ -242,10 +259,123 @@ object DeviceRepository {
             if (devices.size == 1) { bind(devices.single()); return }
             message(if (devices.isEmpty()) R.string.pair_airpods_first else R.string.choose_airpods_to_manage); return
         }
-        runCatching { ContextCompat.startForegroundService(app,Intent(app,PodsService::class.java)) }
-            .onFailure { message(R.string.service_start_failed, it.javaClass.simpleName) }
+        ensureHubClient()
+        FrameworkBridge.publish()
+        syncConfig()
+        update { it.copy(running = true) }
     }
-    fun stop() { app.stopService(Intent(app,PodsService::class.java)) }
+
+    @Synchronized fun stop() {
+        hubClient?.close()
+        hubClient = null
+        spatialPlayer?.stopPlayback()
+        update { it.copy(running = false) }
+    }
+
+    // Thin remote-control forwards to HubHost via HubWire v2
+
+    fun setControl(id: Int, value: Int) {
+        val s = state.value
+        val current = s.controls[id] ?: s.cachedControls[id].orEmpty()
+        val values = Controls.valuesForWrite(id, value, current).toIntArray()
+        (hubClient ?: ensureHubClient()).setControl(id, values)
+    }
+
+    fun pendingControlValue(id: Int): Int? = null
+
+    fun setEqualizer(values: List<Int>) {
+        (hubClient ?: ensureHubClient()).setEqualizer(values.toIntArray())
+    }
+
+    fun setCallControl(flipped: Boolean) {
+        val current = state.value.controls[0x24] ?: return
+        if (current.size < 2) return
+        (hubClient ?: ensureHubClient()).setCallControl(current.toMutableList().also { it[1] = if (flipped) 2 else 3 }.toIntArray())
+    }
+
+    fun reconnect() {
+        (hubClient ?: ensureHubClient()).reconnect()
+    }
+
+    fun syncConfig() {
+        hubClient?.syncConfig()
+    }
+
+    fun wakeForStealth() {
+        hubClient?.stealthWake()
+    }
+
+    fun smartRoutingTakeOver(reverse: Boolean = false) {
+        (hubClient ?: ensureHubClient()).smartRoutingTakeOver(reverse)
+    }
+
+    fun spatialRefresh() {
+        hubClient?.spatialRefresh()
+    }
+
+    fun spatialMode(mode: SpatialMode) {
+        val wire = when (mode) {
+            SpatialMode.OFF -> SpatialWire.MODE_OFF
+            SpatialMode.FIXED -> SpatialWire.MODE_FIXED
+            SpatialMode.HEAD_TRACKING -> SpatialWire.MODE_HEAD_TRACKING
+        }
+        (hubClient ?: ensureHubClient()).spatialSelectMode(wire)
+    }
+
+    fun spatialBeginCalibration() {
+        (hubClient ?: ensureHubClient()).spatialCalibrationCmd(HubWire.CAL_START)
+    }
+
+    fun spatialCalibrate() {
+        (hubClient ?: ensureHubClient()).spatialCalibrationCmd(HubWire.CAL_SAMPLE)
+    }
+
+    fun spatialCancelCalibration() {
+        hubClient?.spatialCalibrationCmd(HubWire.CAL_CANCEL)
+    }
+
+    fun spatialRecenter() {
+        (hubClient ?: ensureHubClient()).spatialCalibrationCmd(HubWire.CAL_RECENTER)
+    }
+
+    fun spatialSelfTest() {
+        hubClient?.spatialCalibrationCmd(HubWire.CAL_SELF_CHECK)
+    }
+
+    fun playSpatialTest(anchor: Boolean = false) {
+        spatialPlayer?.playTest(anchor)
+    }
+
+    fun stopSpatialTest() {
+        spatialPlayer?.stopPlayback()
+    }
+
+    fun refreshHubDiagnostics() {
+        hubClient?.refreshDiagnostics()
+    }
+
+    suspend fun setAlias(address: String, name: String): Boolean =
+        (hubClient ?: ensureHubClient()).setAlias(address, name)
+
+    fun previewPopup() {
+        (hubClient ?: ensureHubClient()).requestPopup(preview = true, island = false) { shown ->
+            if (!shown) message(R.string.waiting_native_popup)
+        }
+    }
+
+    fun previewIsland() {
+        (hubClient ?: ensureHubClient()).requestPopup(preview = true, island = true) { shown ->
+            if (!shown) message(R.string.waiting_native_popup)
+        }
+    }
+
+    fun previewSmartRoutingIsland(peerName: String? = "iPhone", dismiss: Boolean = false) {
+        val client = hubClient ?: ensureHubClient()
+        if (dismiss) client.dismissSmartRoutingIsland() else client.showSmartRoutingIsland(peerName)
+    }
+
+    suspend fun sendBridgeControlSync(id: Int, values: IntArray): Boolean =
+        (hubClient ?: ensureHubClient()).sendControlSync(id, values)
     fun setPopup(enabled:Boolean) {
         app.getSharedPreferences("app",0).edit().putBoolean("popup",enabled).apply(); update{it.copy(popupEnabled=enabled)}; FrameworkBridge.publish()
     }
@@ -313,7 +443,7 @@ object DeviceRepository {
     fun setEarAutomation(enabled:Boolean) {
         app.getSharedPreferences("app",0).edit().putBoolean("earAutomation",enabled).apply(); update{it.copy(earAutomation=enabled)}
         FrameworkBridge.publish()
-        PodsService.syncConfig()
+        syncConfig()
     }
     /** Merges by the rules shared with the Bluetooth host; see [BatteryLedger.merged]. */
     fun batteries(values:List<Battery>, precise:Boolean, control:Boolean=false) {
@@ -373,8 +503,29 @@ object DeviceRepository {
                 },
                 yieldedToPeer = h.smartRoutingCode == 2,
             )
+            val nextSpatial = if (!bound) s.spatial else s.spatial.copy(
+                available = h.control.spatialAvailable,
+                capable = h.control.spatialAvailable,
+                route = h.control.audioRoute,
+                bridge = h.control.spatialMode != SpatialWire.MODE_UNKNOWN,
+                compatible = h.control.spatialMode == SpatialWire.MODE_FIXED || h.control.spatialMode == SpatialWire.MODE_HEAD_TRACKING,
+                enabled = h.control.spatialMode == SpatialWire.MODE_FIXED || h.control.spatialMode == SpatialWire.MODE_HEAD_TRACKING,
+                nativeActive = h.spatialTrackingActive || h.control.spatialMode == SpatialWire.MODE_HEAD_TRACKING,
+                calibrated = h.control.spatialCalibrated,
+                calibrationStep = h.spatialCalibrationProgress,
+                calibrationMode = h.spatialStatusCode == 2,
+                modeChanging = h.control.spatialPending,
+                headAvailable = h.control.spatialCalibrated,
+            )
+            val nextWearing = when (h.control.wearCount) {
+                2 -> Event.Wearing(WearState.IN_EAR, WearState.IN_EAR)
+                1 -> Event.Wearing(WearState.IN_EAR, WearState.OUT_OF_EAR)
+                0 -> Event.Wearing(WearState.OUT_OF_EAR, WearState.OUT_OF_EAR)
+                else -> s.wearing
+            }
             s.copy(
                 hub=h,
+                running=true,
                 batteries=if(bound)readings else s.batteries,
                 lidOpen=when(h.lid){HubBundles.LID_OPEN->true;HubBundles.LID_CLOSED->false;else->null},
                 broadcasts=h.broadcasts,trustedBroadcasts=h.trusted,proximityCandidates=h.candidates,identityMatches=h.matches,
@@ -392,6 +543,8 @@ object DeviceRepository {
                 conversation=if (bound) nextConv else s.conversation,
                 localBluetoothMac=if (h.localBluetoothMac.isNotBlank()) h.localBluetoothMac else s.localBluetoothMac,
                 smartRoutingState=nextSmartRouting,
+                spatial=nextSpatial,
+                wearing=if (bound) nextWearing else s.wearing,
             )
         }
         if(h.product>=0)product(h.product)

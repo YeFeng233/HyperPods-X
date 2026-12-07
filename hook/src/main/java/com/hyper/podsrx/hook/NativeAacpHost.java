@@ -370,13 +370,6 @@ final class NativeAacpHost {
             else if (packet == null) host.onConnected(link.id, address);
             else host.onPacket(link.id, address, packet);
         }
-        if (subscriber == null) return;
-        try {
-            HubHost.send(subscriber, HubWire.ON_AACP,
-                new HubBundles.AacpPacket(link.id, address, connected, packet).toBundle());
-        } catch (RuntimeException | LinkageError error) {
-            DiagnosticLog.w(TAG, "Native AACP relay unavailable", error);
-        }
     }
 
     synchronized void close() {

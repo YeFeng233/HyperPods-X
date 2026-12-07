@@ -90,6 +90,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     private HostEarDetection earDetection;
     private HostConversation conversation;
     private HostSmartRouting smartRouting;
+    private HostSpatialTracker spatialTracker;
     private Object airCoreManager;
     private Method airCoreRetry;
 
@@ -97,8 +98,6 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     private final BatteryLedger ledger = new BatteryLedger();
     private BatteryAlerts alerts;
     private HubBundles.Control control = HubBundles.Control.DISCONNECTED;
-    private boolean spatialAudioRoute, spatialAvailable, spatialPending, spatialCalibrated;
-    private int spatialMode = SpatialWire.MODE_UNKNOWN;
     /** Written under the lock, read anywhere. */
     private volatile String address;
     private int product = -1;
@@ -208,10 +207,8 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                 }
 
                 @Override public void onRawPacket(long session, String addr, byte[] packet) {
-                    IBinder target;
-                    synchronized (host) { target = host.callback; }
-                    if (target != null && host.controlSession != null && !host.controlSession.usesNativeSocket()) {
-                        send(target, HubWire.ON_AACP, new HubBundles.AacpPacket(session, addr, true, packet).toBundle());
+                    if (host.spatialTracker != null && packet != null && packet.length > 4 && (packet[4] & 0xff) == 0x17) {
+                        host.spatialTracker.onRawPacket(packet);
                     }
                 }
 
@@ -230,6 +227,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                     if (host.earDetection != null) host.earDetection.onConnectionChanged(host.address, connected);
                     if (host.conversation != null) host.conversation.onConnectionChanged(host.address, connected);
                     if (host.smartRouting != null) host.smartRouting.onConnectionChanged(connected);
+                    if (host.spatialTracker != null) host.spatialTracker.onConnectionChanged(connected, forReadback);
                     host.sight();
                     host.refreshControlFromSession();
                 }
@@ -238,6 +236,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                     if (host.earDetection != null) host.earDetection.onWearing(addr, wearing);
                     if (host.conversation != null) host.conversation.onWearing(wearing);
                     if (host.smartRouting != null) host.smartRouting.onWearing(wearing);
+                    if (host.spatialTracker != null) host.spatialTracker.onWearing(wearing);
                 }
 
                 @Override public void onConversationEvent(Event.Conversation conv) {
@@ -308,6 +307,20 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             }
             @Override public void onSmartRoutingStateChanged() {
                 host.publish();
+            }
+        });
+        host.spatialTracker = new HostSpatialTracker(context, host.spatialClient, new HostSpatialTracker.HostBridge() {
+            @Override public String boundAddress() { return host.address; }
+            @Override public String currentModel() { return host.controlSession != null ? host.controlSession.currentModel() : ""; }
+            @Override public String currentFirmware() { return host.controlSession != null ? host.controlSession.currentFirmware() : ""; }
+            @Override public boolean isControlConnected() { return host.controlSession != null && host.controlSession.isConnected(); }
+            @Override public boolean usesNativeSocket() { return host.controlSession != null && host.controlSession.usesNativeSocket(); }
+            @Override public Integer controlValue(int id) { return host.controlSession != null ? host.controlSession.controlValue(id) : null; }
+            @Override public boolean writeAacp(byte[] packet) { return host.controlSession != null && host.controlSession.writeRawPacket(packet); }
+            @Override public void reconnectControl() { if (host.controlSession != null) host.controlSession.reconnectNow(); }
+            @Override public void onSpatialStateChanged() { host.refreshControlFromSession(); }
+            @Override public void onHostMessage(int code, String arg) {
+                host.callApp(HubWire.ON_MESSAGE, new HubBundles.HostMessage(code, arg).toBundle());
             }
         });
         if (host.nativeAacp != null) {
@@ -392,10 +405,14 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
 
     private void refreshControlFromSession() {
         if (controlSession == null) return;
+        boolean audioRoute = spatialTracker != null && spatialTracker.audioRoute();
+        int sMode = spatialTracker != null ? spatialTracker.spatialMode() : SpatialWire.MODE_UNKNOWN;
+        boolean sAvail = spatialTracker != null && spatialTracker.spatialAvailable();
+        boolean sPend = spatialTracker != null && spatialTracker.spatialPending();
+        boolean sCal = spatialTracker != null && spatialTracker.spatialCalibrated();
         synchronized (this) {
             if (closed) return;
-            control = controlSession.buildControlSnapshot(
-                spatialAudioRoute, spatialMode, spatialAvailable, spatialPending, spatialCalibrated);
+            control = controlSession.buildControlSnapshot(audioRoute, sMode, sAvail, sPend, sCal);
         }
         sight();
         publish();
@@ -417,18 +434,9 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             if (closed || !ReloadLifecycle.canStartOperation() || address.isEmpty() ||
                     !address.equalsIgnoreCase(target) || !control.canRequestSpatialMode(mode)) return false;
         }
-        if (spatialClient != null && mode != SpatialWire.MODE_HEAD_TRACKING) {
-            boolean fixed = mode == SpatialWire.MODE_FIXED;
-            new Thread(() -> {
-                spatialClient.setFixed(target, fixed);
-                synchronized (this) {
-                    spatialMode = mode;
-                }
-                refreshControlFromSession();
-            }, "hyperpods-spatial-mode").start();
-            return true;
-        }
-        return false;
+        if (spatialTracker == null) return false;
+        spatialTracker.selectMode(mode);
+        return true;
     }
 
     boolean hasNativeAacp(String target) {
@@ -777,9 +785,13 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             String localMac = smartRouting == null ? "" : smartRouting.localBluetoothMac();
             int srCode = smartRouting == null ? 0 : smartRouting.statusCode();
             boolean srAwake = smartRouting != null && smartRouting.isStealthAwake();
+            int spCode = spatialTracker == null ? 0 : spatialTracker.statusCode();
+            boolean spTracking = spatialTracker != null && spatialTracker.isTrackingActive();
+            int spCalProgress = spatialTracker == null ? 0 : spatialTracker.calibrationProgress();
             next = new HubBundles.State(address, ledger.getReadings(), lidState, model, control, callback != null, replace,
                 scan.mode(), parser.broadcasts, parser.trusted, parser.candidates, parser.matches,
-                started, lastHeardAt, isSmartRoutingEnabled(), localMac, earCode, convCode, srCode, srAwake, 0, false, 0);
+                started, lastHeardAt, isSmartRoutingEnabled(), localMac, earCode, convCode, srCode, srAwake,
+                spCode, spTracking, spCalProgress);
             state = next;
         }
         if (Looper.myLooper() == Looper.getMainLooper()) scheduleNotify();
@@ -1035,19 +1047,6 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         }
         switch (code) {
             case HubWire.HELLO: return hello(HubBundles.Hello.from(request), response);
-            case HubWire.PUSH_CONTROL: {
-                HubBundles.Control next = HubBundles.Control.from(request);
-                synchronized (this) {
-                    if (callback == null) return HubWire.DENIED;
-                    spatialAudioRoute = next.audioRoute;
-                    spatialMode = next.spatialMode;
-                    spatialAvailable = next.spatialAvailable;
-                    spatialPending = next.spatialPending;
-                    spatialCalibrated = next.spatialCalibrated;
-                }
-                refreshControlFromSession();
-                return HubWire.OK;
-            }
             case HubWire.SET_CONTROL: {
                 HubBundles.SetControl req = HubBundles.SetControl.from(request);
                 return controlSession != null && controlSession.enqueueControl(req.id(), req.values())
@@ -1105,34 +1104,26 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             }
             case HubWire.SET_ALIAS:
                 return setAlias(HubBundles.Alias.from(request), response);
-            case HubWire.AACP_ROUTE: {
-                boolean allowOnDemand = request.getBoolean(HubWire.EXTRA_ON_DEMAND, false);
-                response.putInt("route", nativeAacp == null ? HubWire.AACP_WAIT
-                    : nativeAacp.route(request.getString("address", ""), allowOnDemand));
+            case HubWire.SPATIAL_SELECT_MODE:
+                if (spatialTracker != null) spatialTracker.selectMode(request.getInt("mode", SpatialWire.MODE_OFF));
+                return HubWire.OK;
+            case HubWire.SPATIAL_CALIBRATION_CMD: {
+                if (spatialTracker != null) {
+                    HubBundles.SpatialCalibrationCmd cmd = HubBundles.SpatialCalibrationCmd.from(request);
+                    spatialTracker.handleCalibrationCommand(cmd.action(), cmd.matrix());
+                }
                 return HubWire.OK;
             }
-            case HubWire.RETIRE_STANDBY:
-                if (nativeAacp != null && !nativeAacp.retireStandby()) return HubWire.FAILED;
+            case HubWire.SPATIAL_REFRESH:
+                if (spatialTracker != null) spatialTracker.refresh();
                 return HubWire.OK;
-            case HubWire.WAKE_FOR_CONTROL:
-                requestWakeFromHost(request.getBoolean(HubWire.EXTRA_WAKE_TAKEOVER, false));
-                return HubWire.OK;
-            case HubWire.WRITE_AACP: {
-                HubBundles.AacpPacket packet = HubBundles.AacpPacket.from(request);
-                if (nativeAacp != null && nativeAacp.write(packet)) return HubWire.OK;
-                return controlSession != null && controlSession.writeRawPacket(packet.packet())
-                    ? HubWire.OK : HubWire.FAILED;
-            }
-            case HubWire.RESTART_AACP:
-                return nativeAacp != null && nativeAacp.restart(HubBundles.AacpPacket.from(request)) ? HubWire.OK : HubWire.FAILED;
             case HubWire.SMART_ROUTING_TAKEOVER:
                 if (smartRouting != null) smartRouting.takeOver(true, request.getBoolean("reverse", false));
                 return HubWire.OK;
             case HubWire.STEALTH_WAKE:
                 if (smartRouting != null) smartRouting.onWakeRequest(false, null, 0);
                 return HubWire.OK;
-            case HubWire.PREVIEW_SMART_ROUTING_ISLAND:
-            case HubWire.SMART_ROUTING_ISLAND: {
+            case HubWire.PREVIEW_SMART_ROUTING_ISLAND: {
                 HubBundles.SmartRoutingIsland island = HubBundles.SmartRoutingIsland.from(request);
                 if (island.show()) {
                     HubBundles.State s = state;

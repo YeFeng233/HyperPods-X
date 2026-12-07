@@ -295,6 +295,13 @@ final class HostControlSession {
         }
     }
 
+    Integer controlValue(int id) {
+        synchronized (stateLock) {
+            int[] values = controls.get(id);
+            return values != null && values.length > 0 ? values[0] : null;
+        }
+    }
+
     int[] currentEqualizer() {
         synchronized (stateLock) {
             return equalizer == null ? null : equalizer.clone();

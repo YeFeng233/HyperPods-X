@@ -44,6 +44,7 @@
 
 ## 开发计划
 
+- [全寄生主控架构迁移计划](plans/PARASITIC-HUB-PLAN.md)记录将主控逻辑迁入蓝牙宿主并退役 `PodsService` 的方案与分阶段验收标准。
 - [工程规范化计划](plans/ENGINEERING-PLAN.md)涵盖 CI、代码结构与 AACP 迁移。
 - [对话感知适配计划](plans/CONVERSATION-AWARENESS-PLAN.md)记录独立音轨调节和复杂场景的验证进度。
 

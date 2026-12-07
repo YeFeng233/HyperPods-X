@@ -26,7 +26,7 @@ for the HyperPods-X settings interface.
 - Prefer Miuix icons. The native AirPods selector uses the installed Settings
   plugin's day/night circles and selection rings with the same inner mode artwork
   as the iOS theme. Battery levels and charging states use the miuix `BatteryNew` symbols. These renderer-specific resources must not replace iOS resources.
-- Read confirmed values from `PodsState`, write through `PodsService` or
+- Read confirmed values from `PodsState`, write through `DeviceRepository` (via `HubWire v2` to `HubHost`), and keep
   `DeviceRepository`, and retain existing capability and pending checks. App-side
   ear automation and the earbud firmware sensor setting are different controls.
   Listening changes reuse the tested optimistic-intent reducer and serial command
