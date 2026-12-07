@@ -268,6 +268,7 @@ public final class HyperPodsModule extends XposedModule {
                 config.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false));
             BluetoothAudioCodecTypes.installSoftwareFormat(this);
             installXaplWorkaround(loader, config);
+            installAvrcpVolumeHook(loader);
             Class<?> a2dp = Class.forName("com.android.bluetooth.a2dp.A2dpService", false, loader);
             Method codec = a2dp.getDeclaredMethod("codecConfigUpdated",
                 BluetoothDevice.class, android.bluetooth.BluetoothCodecStatus.class, boolean.class);
@@ -340,6 +341,28 @@ public final class HyperPodsModule extends XposedModule {
                 "Installed HFP +XAPL workaround hooks=" + hooked, null);
         } catch (Throwable error) {
             moduleLog(Log.WARN, "HyperPods-Audio", "HFP +XAPL workaround unavailable", error);
+        }
+    }
+
+    private void installAvrcpVolumeHook(ClassLoader loader) {
+        try {
+            Class<?> avrcp = Class.forName("com.android.bluetooth.avrcp.AvrcpTargetService", false, loader);
+            Method connected = avrcp.getDeclaredMethod("deviceConnected", BluetoothDevice.class, boolean.class);
+            hook(connected).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object result = chain.proceed();
+                Object service = chain.getThisObject();
+                Object rawDevice = chain.getArg(0);
+                Object rawAbsolute = chain.getArg(1);
+                if (rawDevice instanceof BluetoothDevice device && Boolean.TRUE.equals(rawAbsolute)) {
+                    main.post(() -> {
+                        if (audioHost != null) audioHost.onAvrcpConnected(service, device);
+                    });
+                }
+                return result;
+            });
+            moduleLog(Log.INFO, "HyperPods-Audio", "Installed AVRCP absolute volume sync hook", null);
+        } catch (Throwable error) {
+            moduleLog(Log.WARN, "HyperPods-Audio", "AVRCP absolute volume sync hook unavailable", error);
         }
     }
 

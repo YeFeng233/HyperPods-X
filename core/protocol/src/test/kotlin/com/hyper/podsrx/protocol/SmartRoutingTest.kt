@@ -149,4 +149,29 @@ class SmartRoutingTest {
         assertTrue(reconnectTakeOver.any { it is SmartRoutingAction.ConnectAudio })
         assertTrue(reconnectTakeOver.any { it is SmartRoutingAction.Send })
     }
+
+    @Test
+    fun ownershipControlDisconnectsOnlyWhenLosingActiveOwnership() {
+        val policy = SmartRoutingPolicy()
+
+        // Initial handshake reporting OWNS_CONNECTION = 0 records state without disconnecting audio
+        val initialFalse = policy.onControl(Event.Control(SmartRoutingCodec.OWNS_CONNECTION_ID, listOf(0)))
+        assertTrue(initialFalse.isEmpty())
+        assertEquals(false, policy.snapshot(selfMac).ownsConnection)
+        assertFalse(policy.snapshot(selfMac).yieldedToPeer)
+
+        // Gaining ownership clears yield state without emitting actions
+        assertTrue(policy.onControl(Event.Control(SmartRoutingCodec.OWNS_CONNECTION_ID, listOf(1))).isEmpty())
+        assertEquals(true, policy.snapshot(selfMac).ownsConnection)
+
+        // Losing active ownership pauses media and disconnects audio profiles
+        val lostOwnership = policy.onControl(Event.Control(SmartRoutingCodec.OWNS_CONNECTION_ID, listOf(0)))
+        assertTrue(lostOwnership.any { it is SmartRoutingAction.PauseLocalMedia })
+        assertTrue(lostOwnership.any { it is SmartRoutingAction.DisconnectAudio })
+        assertTrue(lostOwnership.any { it is SmartRoutingAction.YieldedToPeer })
+        assertTrue(policy.snapshot(selfMac).yieldedToPeer)
+
+        // Repeated OWNS_CONNECTION = 0 does not emit duplicate disconnect actions
+        assertTrue(policy.onControl(Event.Control(SmartRoutingCodec.OWNS_CONNECTION_ID, listOf(0))).isEmpty())
+    }
 }

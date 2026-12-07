@@ -27,7 +27,9 @@ import android.os.Looper;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.os.SystemClock;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Optional;
 
 /** Connects the app's spatial controls and pose stream to the A2DP encoder. */
 final class SpatialHost extends Binder {
@@ -35,6 +37,16 @@ final class SpatialHost extends Binder {
     private static final String ACTIVE_DEVICE_CHANGED = "android.bluetooth.a2dp.profile.action.ACTIVE_DEVICE_CHANGED";
     private static final String CODEC_CHANGED = "android.bluetooth.a2dp.profile.action.CODEC_CONFIG_CHANGED";
     private static final long POSE_TIMEOUT_MS = 800;
+    private static final int ACTIVE_DEVICE_ALL = 2;
+    private static final int CONNECTION_POLICY_UNAVAILABLE = Integer.MIN_VALUE;
+    private static final int CONNECTION_POLICY_UNKNOWN = -1;
+    private static final int CONNECTION_POLICY_FORBIDDEN = 0;
+    private static final int CONNECTION_POLICY_ALLOWED = 100;
+    private static final long AVRCP_SYNC_DELAY_MS = 350;
+    private static final long PLAYING_SYNC_DELAY_MS = 200;
+    private static final long AVRCP_NUDGE_RESTORE_MS = 80;
+    private static final long AVRCP_MUTE_RETRY_MS = 250;
+    private static final int AVRCP_MUTE_MAX_RETRIES = 6;
 
     private final Context context;
     private final SharedPreferences config;
@@ -63,6 +75,10 @@ final class SpatialHost extends Binder {
     private long sequence = -1;
     private long lastPose;
     private volatile boolean closed;
+    private volatile Object avrcpService;
+    private boolean avrcpReady;
+    private boolean pendingVolumeSync;
+    private int volumeSyncEpoch;
     private final Runnable announceChange = this::announceChange;
 
     static SpatialHost install(Context context, SharedPreferences config)
@@ -106,7 +122,9 @@ final class SpatialHost extends Binder {
         }
     };
     private final BroadcastReceiver routes = new BroadcastReceiver() {
-        @Override public void onReceive(Context receiverContext, Intent intent) { refresh(); }
+        @Override public void onReceive(Context receiverContext, Intent intent) {
+            onRouteBroadcast(intent);
+        }
     };
     private final BroadcastReceiver renderPreference = new BroadcastReceiver() {
         @Override public void onReceive(Context receiverContext, Intent intent) {
@@ -178,6 +196,7 @@ final class SpatialHost extends Binder {
         IntentFilter routeFilter = new IntentFilter(ACTIVE_DEVICE_CHANGED);
         routeFilter.addAction(CODEC_CHANGED);
         routeFilter.addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);
+        routeFilter.addAction(BluetoothA2dp.ACTION_PLAYING_STATE_CHANGED);
         context.registerReceiver(routes, routeFilter, android.Manifest.permission.BLUETOOTH_PRIVILEGED,
             main, Context.RECEIVER_EXPORTED);
         config.registerOnSharedPreferenceChangeListener(configListener);
@@ -460,43 +479,323 @@ final class SpatialHost extends Binder {
         } catch (IllegalArgumentException error) {
             return false;
         }
-        boolean a2dpOk = applyProfileRoute(profile, device, connect, "A2DP");
-        boolean hfpOk = applyProfileRoute(headsetProfile, device, connect, "HFP");
-        if (connect) {
+        boolean a2dpOk = applyProfileRoute(profile, BluetoothProfile.A2DP, device, connect, "A2DP");
+        boolean hfpOk = applyProfileRoute(headsetProfile, BluetoothProfile.HEADSET, device, connect, "HFP");
+        if (connect && (a2dpOk || hfpOk)) {
+            pendingVolumeSync = true;
             try {
                 // ACTIVE_DEVICE_ALL = 2 on Android BluetoothAdapter (@SystemApi).
                 Method setActive = BluetoothAdapter.class.getMethod("setActiveDevice", BluetoothDevice.class, int.class);
-                setActive.invoke(adapter, device, 2);
+                setActive.invoke(adapter, device, ACTIVE_DEVICE_ALL);
             } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        } else if (!connect) {
+            pendingVolumeSync = false;
+            avrcpReady = false;
+            cancelAvrcpVolumeSync();
         }
         return a2dpOk || hfpOk;
     }
 
-    private boolean applyProfileRoute(BluetoothProfile proxy, BluetoothDevice device, boolean connect, String label) {
-        if (proxy == null) return false;
-        try {
-            Method setPolicy = proxy.getClass().getMethod("setConnectionPolicy", BluetoothDevice.class, int.class);
-            setPolicy.invoke(proxy, device, connect ? 100 : 0);
-            if (connect) {
-                Method connectMethod = proxy.getClass().getMethod("connect", BluetoothDevice.class);
-                connectMethod.invoke(proxy, device);
-            } else if (proxy.getConnectionState(device) != BluetoothProfile.STATE_DISCONNECTED) {
-                try {
-                    Method disconnectMethod = proxy.getClass().getMethod("disconnect", BluetoothDevice.class);
-                    disconnectMethod.invoke(proxy, device);
-                } catch (NoSuchMethodException ignored) {
-                    // setConnectionPolicy(device, 0) already initiates disconnect on modern AOSP.
-                }
+    synchronized void onAvrcpConnected(Object service, BluetoothDevice device) {
+        if (closed || !ReloadLifecycle.isActive()) return;
+        if (service != null) avrcpService = service;
+        if (device == null || address.isEmpty() || !address.equalsIgnoreCase(device.getAddress())) return;
+        avrcpReady = true;
+        boolean playing = profile instanceof BluetoothA2dp a2dp && a2dp.isA2dpPlaying(device);
+        pendingVolumeSync = !playing;
+        scheduleAvrcpVolumeSync(device, AVRCP_SYNC_DELAY_MS);
+    }
+
+    private synchronized void onRouteBroadcast(Intent intent) {
+        refresh();
+        if (closed || !ReloadLifecycle.isActive() || intent == null || address.isEmpty()) return;
+        String action = intent.getAction();
+        BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
+        boolean matches = device != null && address.equalsIgnoreCase(device.getAddress());
+        if (ACTIVE_DEVICE_CHANGED.equals(action)) {
+            if (matches) {
+                pendingVolumeSync = true;
+                if (avrcpReady) scheduleAvrcpVolumeSync(device, AVRCP_SYNC_DELAY_MS);
+            } else {
+                pendingVolumeSync = false;
+                cancelAvrcpVolumeSync();
             }
+        } else if (BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED.equals(action) && matches) {
+            int state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1);
+            if (state == BluetoothProfile.STATE_CONNECTED) {
+                pendingVolumeSync = true;
+            } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
+                pendingVolumeSync = false;
+                avrcpReady = false;
+                cancelAvrcpVolumeSync();
+            }
+        } else if (BluetoothA2dp.ACTION_PLAYING_STATE_CHANGED.equals(action) && matches) {
+            int state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1);
+            if (state == BluetoothA2dp.STATE_PLAYING && pendingVolumeSync && avrcpReady) {
+                pendingVolumeSync = false;
+                scheduleAvrcpVolumeSync(device, PLAYING_SYNC_DELAY_MS);
+            }
+        }
+    }
+
+    private synchronized void cancelAvrcpVolumeSync() {
+        volumeSyncEpoch++;
+    }
+
+    private synchronized void scheduleAvrcpVolumeSync(BluetoothDevice device, long delayMs) {
+        int epoch = ++volumeSyncEpoch;
+        int scheduledVolume = audio.isStreamMute(AudioManager.STREAM_MUSIC)
+            ? -1 : audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+        main.postDelayed(() -> performAvrcpVolumeSync(device, epoch, scheduledVolume, AVRCP_MUTE_MAX_RETRIES), delayMs);
+    }
+
+    private synchronized void performAvrcpVolumeSync(
+            BluetoothDevice device, int epoch, int scheduledVolume, int retriesLeft) {
+        if (closed || !ReloadLifecycle.isActive() || epoch != volumeSyncEpoch) return;
+        if (!isBoundDeviceActive(device)) return;
+        if (audio.isStreamMute(AudioManager.STREAM_MUSIC)) {
+            if (retriesLeft > 0) {
+                main.postDelayed(
+                    () -> performAvrcpVolumeSync(device, epoch, scheduledVolume, retriesLeft - 1),
+                    AVRCP_MUTE_RETRY_MS);
+            }
+            return;
+        }
+        int current = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+        if (scheduledVolume >= 0 && current != scheduledVolume) return;
+        int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        if (max <= 0) return;
+        int nudge = computeNudgeVolume(current, max);
+        if (nudge != current) {
+            if (!sendAvrcpVolume(device, nudge)) return;
+            main.postDelayed(() -> finishAvrcpVolumeSync(device, epoch, max), AVRCP_NUDGE_RESTORE_MS);
+        } else {
+            sendAvrcpVolume(device, current);
+        }
+    }
+
+    private synchronized void finishAvrcpVolumeSync(BluetoothDevice device, int epoch, int max) {
+        if (closed || !ReloadLifecycle.isActive() || epoch != volumeSyncEpoch) return;
+        if (!isBoundDeviceActive(device)) return;
+        int target = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+        if (sendAvrcpVolume(device, target)) {
+            DiagnosticLog.i(TAG, "Resynced AVRCP absolute volume index=" + target + "/" + max);
+        }
+    }
+
+    private boolean isBoundDeviceActive(BluetoothDevice device) {
+        if (device == null || address.isEmpty() || !address.equalsIgnoreCase(device.getAddress())) return false;
+        if (profile == null) return false;
+        try {
+            BluetoothDevice active = (BluetoothDevice) getActiveDevice.invoke(profile);
+            return active != null && address.equalsIgnoreCase(active.getAddress());
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            return false;
+        }
+    }
+
+    private static int computeNudgeVolume(int current, int max) {
+        int step = Math.max(1, (int) Math.ceil(max / 127.0));
+        int currentAvrcp = Math.round(current * 127f / max);
+        int lower = Math.max(0, current - step);
+        if (lower != current && Math.round(lower * 127f / max) != currentAvrcp) return lower;
+        int higher = Math.min(max, current + step);
+        if (higher != current && Math.round(higher * 127f / max) != currentAvrcp) return higher;
+        return current;
+    }
+
+    private boolean sendAvrcpVolume(BluetoothDevice device, int deviceVolume) {
+        Object service = avrcpService != null ? avrcpService : resolveAvrcpTargetService();
+        if (service == null) return false;
+        try {
+            Object volumeManager = findField(service.getClass(), "mVolumeManager").get(service);
+            if (volumeManager != null) {
+                findMethod(volumeManager.getClass(), "sendVolumeChanged", BluetoothDevice.class, int.class)
+                    .invoke(volumeManager, device, deviceVolume);
+                return true;
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        try {
+            findMethod(service.getClass(), "sendVolumeChanged", int.class).invoke(service, deviceVolume);
             return true;
         } catch (ReflectiveOperationException | RuntimeException error) {
+            DiagnosticLog.w(TAG, "AVRCP volume resync failed", error);
+            return false;
+        }
+    }
+
+    private Object resolveAvrcpTargetService() {
+        ClassLoader loader = context.getClassLoader();
+        try {
+            Class<?> serviceClass = Class.forName("com.android.bluetooth.avrcp.AvrcpTargetService", false, loader);
+            Object instance = unwrapOptional(findMethod(serviceClass, "get").invoke(null));
+            if (instance != null) return instance;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {}
+        try {
+            Class<?> adapterClass = Class.forName("com.android.bluetooth.btservice.AdapterService", false, loader);
+            Object adapterService = findMethod(adapterClass, "getAdapterService").invoke(null);
+            if (adapterService != null) {
+                return unwrapOptional(findMethod(adapterService.getClass(), "getAvrcpTargetService").invoke(adapterService));
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {}
+        return null;
+    }
+
+    private boolean applyProfileRoute(
+            BluetoothProfile proxy, int profileType, BluetoothDevice device, boolean connect, String label) {
+        Object service = resolveProfileService(profileType);
+        if (proxy == null && service == null) return false;
+        try {
+            if (connect) {
+                int policy = getConnectionPolicy(proxy, service, device);
+                if (policy == CONNECTION_POLICY_FORBIDDEN) {
+                    DiagnosticLog.w(TAG, "Skipping " + label + " connect because connection policy is forbidden");
+                    return false;
+                }
+                if (policy == CONNECTION_POLICY_UNKNOWN) {
+                    setConnectionPolicy(proxy, service, device, CONNECTION_POLICY_ALLOWED);
+                }
+                int state = getConnectionState(proxy, service, device);
+                if (state == BluetoothProfile.STATE_CONNECTED || state == BluetoothProfile.STATE_CONNECTING) {
+                    return true;
+                }
+                return invokeProfileAction(proxy, service, "connect", device, label);
+            }
+            int state = getConnectionState(proxy, service, device);
+            if (state == BluetoothProfile.STATE_DISCONNECTED) return true;
+            // Never set CONNECTION_POLICY_FORBIDDEN here: it persists in Bluetooth settings and disables
+            // the system "Phone calls" / "Media audio" toggles, blocking subsequent reconnections.
+            if (invokeProfileAction(proxy, service, "disconnect", device, label)) return true;
+            int after = getConnectionState(proxy, service, device);
+            return after == BluetoothProfile.STATE_DISCONNECTED || after == BluetoothProfile.STATE_DISCONNECTING;
+        } catch (RuntimeException error) {
             DiagnosticLog.w(TAG, "Audio route update failed for " + label, error);
             return false;
         }
     }
 
+    private boolean invokeProfileAction(
+            BluetoothProfile proxy, Object service, String action, BluetoothDevice device, String label) {
+        Throwable lastError = null;
+        for (Object target : new Object[]{proxy, service}) {
+            if (target == null) continue;
+            try {
+                Method method = findMethod(target.getClass(), action, BluetoothDevice.class);
+                Object result = method.invoke(target, device);
+                if (!(result instanceof Boolean) || (Boolean) result) return true;
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                lastError = error;
+            }
+        }
+        if (lastError != null) {
+            DiagnosticLog.w(TAG, "Audio route " + action + " failed for " + label, lastError);
+        }
+        return false;
+    }
+
+    private int getConnectionPolicy(BluetoothProfile proxy, Object service, BluetoothDevice device) {
+        for (Object target : new Object[]{proxy, service}) {
+            if (target == null) continue;
+            try {
+                Method method = findMethod(target.getClass(), "getConnectionPolicy", BluetoothDevice.class);
+                Object result = method.invoke(target, device);
+                if (result instanceof Integer policy) return policy;
+            } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        }
+        return CONNECTION_POLICY_UNAVAILABLE;
+    }
+
+    private void setConnectionPolicy(BluetoothProfile proxy, Object service, BluetoothDevice device, int policy) {
+        for (Object target : new Object[]{proxy, service}) {
+            if (target == null) continue;
+            try {
+                Method method = findMethod(target.getClass(), "setConnectionPolicy", BluetoothDevice.class, int.class);
+                method.invoke(target, device, policy);
+                return;
+            } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        }
+    }
+
+    private int getConnectionState(BluetoothProfile proxy, Object service, BluetoothDevice device) {
+        if (proxy != null) {
+            try {
+                return proxy.getConnectionState(device);
+            } catch (RuntimeException ignored) {}
+        }
+        if (service != null) {
+            try {
+                Method method = findMethod(service.getClass(), "getConnectionState", BluetoothDevice.class);
+                Object result = method.invoke(service, device);
+                if (result instanceof Integer state) return state;
+            } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        }
+        return -1;
+    }
+
+    private Object resolveProfileService(int profileType) {
+        String className;
+        String getter;
+        if (profileType == BluetoothProfile.A2DP) {
+            className = "com.android.bluetooth.a2dp.A2dpService";
+            getter = "getA2dpService";
+        } else if (profileType == BluetoothProfile.HEADSET) {
+            className = "com.android.bluetooth.hfp.HeadsetService";
+            getter = "getHeadsetService";
+        } else {
+            return null;
+        }
+        ClassLoader loader = context.getClassLoader();
+        try {
+            Class<?> serviceClass = Class.forName(className, false, loader);
+            Object instance = unwrapOptional(findMethod(serviceClass, getter).invoke(null));
+            if (instance != null) return instance;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {}
+        try {
+            Class<?> adapterClass = Class.forName("com.android.bluetooth.btservice.AdapterService", false, loader);
+            Object adapterService = findMethod(adapterClass, "getAdapterService").invoke(null);
+            if (adapterService != null) {
+                return unwrapOptional(findMethod(adapterService.getClass(), getter).invoke(adapterService));
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {}
+        return null;
+    }
+
+    private static Method findMethod(Class<?> type, String name, Class<?>... params) throws NoSuchMethodException {
+        try {
+            return type.getMethod(name, params);
+        } catch (NoSuchMethodException ignored) {
+            for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+                try {
+                    Method method = current.getDeclaredMethod(name, params);
+                    method.setAccessible(true);
+                    return method;
+                } catch (NoSuchMethodException ignoredInner) {}
+            }
+            throw new NoSuchMethodException(type.getName() + "." + name);
+        }
+    }
+
+    private static Field findField(Class<?> type, String name) throws NoSuchFieldException {
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            try {
+                Field field = current.getDeclaredField(name);
+                field.setAccessible(true);
+                return field;
+            } catch (NoSuchFieldException ignored) {}
+        }
+        throw new NoSuchFieldException(type.getName() + "." + name);
+    }
+
+    private static Object unwrapOptional(Object value) {
+        return value instanceof Optional<?> optional ? optional.orElse(null) : value;
+    }
+
     private synchronized void close() {
         closed = true;
+        cancelAvrcpVolumeSync();
+        avrcpReady = false;
+        pendingVolumeSync = false;
+        avrcpService = null;
         BluetoothAudioNative.setEnabled(false);
         BluetoothAudioNative.setTarget(0);
         stopTracking();

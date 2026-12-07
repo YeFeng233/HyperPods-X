@@ -242,7 +242,7 @@ class SmartRoutingPolicy {
         val nowOwns = event.value[0] == 1
         val previouslyOwned = ownsConnection
         ownsConnection = nowOwns
-        if (!nowOwns && previouslyOwned != false) {
+        if (!nowOwns && previouslyOwned == true) {
             yieldedToPeer = true
             val hint = knownPeers.values.firstOrNull { !it.isNullOrBlank() }
             return listOf(
