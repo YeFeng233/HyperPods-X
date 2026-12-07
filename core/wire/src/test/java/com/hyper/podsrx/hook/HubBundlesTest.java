@@ -9,6 +9,7 @@ import com.hyper.podsrx.protocol.Battery;
 import com.hyper.podsrx.protocol.Reading;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Collections;
 import java.util.Map;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -282,5 +283,45 @@ public class HubBundlesTest {
         assertTrue(BluetoothAudioWire.isExcludedAudioClientUid(110099, 10099));
         assertFalse(BluetoothAudioWire.isExcludedAudioClientUid(10250, 10099));
         assertFalse(BluetoothAudioWire.isExcludedAudioClientUid(-1, 10099));
+    }
+
+    @Test public void hubWireV2PayloadsSurviveTheTrip() {
+        HubBundles.SetControl setControl = HubBundles.SetControl.from(parcel(
+            new HubBundles.SetControl(0x0d, new int[]{2, 0, 0, 0}).toBundle()));
+        assertEquals(0x0d, setControl.id());
+        assertArrayEquals(new int[]{2, 0, 0, 0}, setControl.values());
+
+        HubBundles.SpatialCalibrationCmd calCmd = HubBundles.SpatialCalibrationCmd.from(parcel(
+            new HubBundles.SpatialCalibrationCmd(HubWire.CAL_FINISH, new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1}).toBundle()));
+        assertEquals(HubWire.CAL_FINISH, calCmd.action());
+        assertArrayEquals(new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1}, calCmd.matrix(), 0.0001f);
+
+        HubBundles.HostMessage msg = HubBundles.HostMessage.from(parcel(
+            new HubBundles.HostMessage(HubWire.MSG_CONTROL_REJECTED, "0x0d").toBundle()));
+        assertEquals(HubWire.MSG_CONTROL_REJECTED, msg.code());
+        assertEquals("0x0d", msg.arg());
+
+        HubBundles.Control control = new HubBundles.Control(true, "A3065", "AirPods", "91.0",
+            Collections.emptyList(), Collections.emptyMap(), true, 0L, true,
+            SpatialWire.MODE_HEAD_TRACKING, true, false, true, 2,
+            new int[]{1, 40, 50, 60}, new int[]{0x0d, 0x28});
+        HubBundles.Control readControl = HubBundles.Control.from(parcel(control.toBundle()));
+        assertArrayEquals(new int[]{1, 40, 50, 60}, readControl.equalizer);
+        assertArrayEquals(new int[]{0x0d, 0x28}, readControl.pendingIds);
+
+        HubBundles.State state = new HubBundles.State("AA:BB:CC:DD:EE:FF", readings(), HubBundles.LID_OPEN,
+            0x2027, control, true, true, HubBundles.SCAN_LIVE,
+            10, 8, 12, 8, 999L, 123456L, true, "11:22:33:44:55:66",
+            3, 2, 4, true, 1, true, 75);
+        HubBundles.State readState = HubBundles.State.from(parcel(state.toBundle()));
+        assertEquals("11:22:33:44:55:66", readState.localBluetoothMac);
+        assertEquals(3, readState.earStatusCode);
+        assertEquals(2, readState.conversationCode);
+        assertEquals(4, readState.smartRoutingCode);
+        assertTrue(readState.smartRoutingStealthAwake);
+        assertEquals(1, readState.spatialStatusCode);
+        assertTrue(readState.spatialTrackingActive);
+        assertEquals(75, readState.spatialCalibrationProgress);
+        assertTrue(state.sameContent(readState));
     }
 }

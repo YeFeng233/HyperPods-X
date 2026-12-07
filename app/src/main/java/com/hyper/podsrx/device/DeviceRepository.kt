@@ -250,8 +250,12 @@ object DeviceRepository {
         app.getSharedPreferences("app",0).edit().putInt("product",id).apply();update{it.copy(product=id)};FrameworkBridge.publish()
     }
     fun rememberInformation(name: String, model: String, firmware: String) {
-        if (model.isNotBlank()) app.getSharedPreferences("app", Context.MODE_PRIVATE).edit().putString("model", model).apply()
+        val editor = app.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
+        if (model.isNotBlank()) editor.putString("model", model)
+        if (firmware.isNotBlank()) editor.putString("firmware", firmware)
+        editor.apply()
         update { it.copy(name = name, model = model.ifBlank { it.model }, firmware = firmware.ifBlank { it.firmware }) }
+        FrameworkBridge.publish()
     }
     fun rememberControl(id: Int, values: List<Int>) {
         if (values.isEmpty()) return
@@ -265,6 +269,7 @@ object DeviceRepository {
     }
     fun setEarAutomation(enabled:Boolean) {
         app.getSharedPreferences("app",0).edit().putBoolean("earAutomation",enabled).apply(); update{it.copy(earAutomation=enabled)}
+        FrameworkBridge.publish()
         PodsService.earAutomationChanged()
     }
     /** Merges by the rules shared with the Bluetooth host; see [BatteryLedger.merged]. */

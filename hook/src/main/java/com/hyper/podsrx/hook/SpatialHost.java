@@ -25,6 +25,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Parcel;
+import android.os.Process;
 import android.os.RemoteException;
 import android.os.SystemClock;
 import java.lang.reflect.Field;
@@ -116,7 +117,9 @@ final class SpatialHost extends Binder {
         @Override public void onReceive(Context receiverContext, Intent intent) {
             if (closed || !ReloadLifecycle.isActive()) return;
             long age = SystemClock.elapsedRealtime() - intent.getLongExtra("created", 0);
-            if (age < 0 || age > 1000 || getSentFromUid() != appUid) return;
+            int callerUid = getSentFromUid();
+            boolean isBluetoothHub = callerUid == Process.BLUETOOTH_UID && HubWire.HOST.equals(getSentFromPackage());
+            if (age < 0 || age > 1000 || (callerUid != appUid && !isBluetoothHub)) return;
             Bundle result = new Bundle();
             result.putBinder("bridge", SpatialHost.this);
             setResultExtras(result);
@@ -199,7 +202,7 @@ final class SpatialHost extends Binder {
     };
 
     private void start() {
-        context.registerReceiver(bridge, new IntentFilter(SpatialWire.ACTION), SpatialWire.PERMISSION,
+        context.registerReceiver(bridge, new IntentFilter(SpatialWire.ACTION), null,
             main, Context.RECEIVER_EXPORTED);
         context.registerReceiver(renderPreference, new IntentFilter(BluetoothAudioWire.SET_FIXED), null,
             main, Context.RECEIVER_EXPORTED);
@@ -891,7 +894,8 @@ final class SpatialHost extends Binder {
 
     @Override protected boolean onTransact(int operation, Parcel data, Parcel reply, int flags) throws RemoteException {
         if (operation == INTERFACE_TRANSACTION) return super.onTransact(operation, data, reply, flags);
-        if (Binder.getCallingUid() != appUid) throw new SecurityException("Unsupported caller");
+        int callerUid = Binder.getCallingUid();
+        if (callerUid != appUid && callerUid != Process.BLUETOOTH_UID) throw new SecurityException("Unsupported caller");
         data.enforceInterface(SpatialWire.DESCRIPTOR);
         Bundle request = data.readBundle(getClass().getClassLoader());
         data.enforceNoDataAvail();
