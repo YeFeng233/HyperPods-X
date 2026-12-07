@@ -21,6 +21,12 @@ import java.util.List;
 final class NativeAacpHost {
     private static final String TAG = "HyperPods-X";
     private static final List<byte[]> MOTION_SETUP = MotionCodec.INSTANCE.rtBuddySetup();
+    interface HostListener {
+        void onConnected(long session, String address);
+        void onPacket(long session, String address, byte[] packet);
+        void onDisconnected(long session, String address);
+    }
+
     private final Context context;
     private final SharedPreferences preferences;
     private final Method port;
@@ -30,6 +36,7 @@ final class NativeAacpHost {
     private Method connectDevice;
     private String address;
     private IBinder subscriber;
+    private HostListener hostListener;
     private Link link;
     private long sequence;
     private volatile boolean closed;
@@ -157,6 +164,13 @@ final class NativeAacpHost {
         for (byte[] report : link.reports.snapshot()) send(true, report);
     }
 
+    synchronized void setHostListener(HostListener listener) {
+        this.hostListener = listener;
+        if (listener == null || link == null) return;
+        listener.onConnected(link.id, address);
+        for (byte[] report : link.reports.snapshot()) listener.onPacket(link.id, address, report);
+    }
+
     int route(String target) throws ReflectiveOperationException {
         return route(target, false);
     }
@@ -197,7 +211,8 @@ final class NativeAacpHost {
 
     private synchronized boolean canConsiderDirect(String target) {
         if (link != null && !link.socket.isConnected()) forgetLink();
-        return !closed && !target.isEmpty() && address.equalsIgnoreCase(target) && subscriber != null && link == null;
+        return !closed && !target.isEmpty() && address.equalsIgnoreCase(target)
+            && (subscriber != null || hostListener != null) && link == null;
     }
 
     synchronized boolean hasSocket(String target) {
@@ -220,15 +235,14 @@ final class NativeAacpHost {
         return true;
     }
 
-    boolean write(HubBundles.AacpPacket request) throws IOException {
-        byte[] packet = request.packet();
+    boolean writePacket(String target, long expectedSession, byte[] packet) throws IOException {
         if (packet == null || packet.length > HubWire.MAX_AACP_PACKET ||
             (!Aacp.INSTANCE.hasDataHeader(packet) && MOTION_SETUP.stream().noneMatch(setup -> Arrays.equals(setup, packet)))) {
             return false;
         }
         BluetoothSocket socket;
         synchronized (this) {
-            if (subscriber == null || !hasSocket(request.address()) || link.id != request.session()) return false;
+            if (!hasSocket(target) || link.id != expectedSession) return false;
             socket = link.socket;
         }
         OutputStream output = socket.getOutputStream();
@@ -239,14 +253,20 @@ final class NativeAacpHost {
         return true;
     }
 
-    synchronized boolean restart(HubBundles.AacpPacket request) {
-        if (subscriber == null || !hasSocket(request.address()) || link.id != request.session() || link.owner == null) return false;
+    boolean write(HubBundles.AacpPacket request) throws IOException {
+        synchronized (this) {
+            if (subscriber == null) return false;
+        }
+        return writePacket(request.address(), request.session(), request.packet());
+    }
+
+    synchronized boolean restartSession(String target, long expectedSession) {
+        if (!hasSocket(target) || link.id != expectedSession || link.owner == null) return false;
         Link expected = link;
-        IBinder client = subscriber;
         if (expected.restartQueued) return true;
         expected.restartQueued = expected.owner.post(() -> {
             synchronized (this) {
-                if (closed || link != expected || subscriber != client || !expected.socket.isConnected()) {
+                if (closed || link != expected || !expected.socket.isConnected()) {
                     expected.restartQueued = false;
                     return;
                 }
@@ -268,6 +288,11 @@ final class NativeAacpHost {
             }
         });
         return expected.restartQueued;
+    }
+
+    synchronized boolean restart(HubBundles.AacpPacket request) {
+        if (subscriber == null) return false;
+        return restartSession(request.address(), request.session());
     }
 
     private synchronized boolean shouldKeepStandbySocket(BluetoothSocket socket) {
@@ -339,6 +364,12 @@ final class NativeAacpHost {
     }
 
     private void send(boolean connected, byte[] packet) {
+        HostListener host = hostListener;
+        if (host != null && link != null) {
+            if (!connected) host.onDisconnected(link.id, address);
+            else if (packet == null) host.onConnected(link.id, address);
+            else host.onPacket(link.id, address, packet);
+        }
         if (subscriber == null) return;
         try {
             HubHost.send(subscriber, HubWire.ON_AACP,

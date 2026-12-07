@@ -538,9 +538,9 @@ public final class HubBundles {
                 && BatteryLedgerKt.content(readings).equals(BatteryLedgerKt.content(other.readings));
         }
 
-        /** Whether native panels may drive the session: the app is alive and its channel connected. */
+        /** Whether native panels may drive the session: the host control channel is connected. */
         public boolean controlAlive() {
-            return appAlive && control.connected;
+            return control.connected;
         }
 
         public Bundle toBundle() {

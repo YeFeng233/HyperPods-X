@@ -30,17 +30,20 @@ class PodsService: Service() {
         fun setControl(id:Int,value:Int) {
             val state = DeviceRepository.state.value
             val current = state.controls[id] ?: state.cachedControls[id].orEmpty()
-            instance?.control?.enqueue(id,Controls.valuesForWrite(id,value,current)) ?: DeviceRepository.message(R.string.connect_earbuds_first)
+            val values = Controls.valuesForWrite(id, value, current).toIntArray()
+            instance?.hubClient?.setControl(id, values) ?: DeviceRepository.message(R.string.connect_earbuds_first)
         }
         fun wakeForStealth() { instance?.smartRouting?.onWakeRequest(false, null, 0) }
         internal fun enqueueBridgeNoiseMode(state: PodsState, mode: Int): ControlCommands.Admission {
-            val session = instance?.control ?: return ControlCommands.Admission.Rejected(ControlCommands.Rejection.NOT_CONNECTED)
+            val client = instance?.hubClient ?: return ControlCommands.Admission.Rejected(ControlCommands.Rejection.NOT_CONNECTED)
+            if (!state.connected) return ControlCommands.Admission.Rejected(ControlCommands.Rejection.NOT_CONNECTED)
             val id = ControlCommands.MODE
-            return session.enqueue(id, Controls.valuesForWrite(id, mode, state.controls[id].orEmpty()), state,
-                reportRejection = false)
+            val values = Controls.valuesForWrite(id, mode, state.controls[id].orEmpty())
+            client.setControl(id, values.toIntArray())
+            return ControlCommands.Admission.Accepted(ControlCommands.Command(id, values, 0L))
         }
-        fun pendingControlValue(id:Int):Int? = instance?.control?.pendingValue(id)
-        fun setEqualizer(values:List<Int>) {instance?.control?.enqueue(EQ_COMMAND,values) ?: DeviceRepository.message(R.string.connect_earbuds_first)}
+        fun pendingControlValue(id:Int):Int? = null
+        fun setEqualizer(values:List<Int>) {instance?.hubClient?.setEqualizer(values.toIntArray()) ?: DeviceRepository.message(R.string.connect_earbuds_first)}
         fun previewPopup() {instance?.popup?.show(PopupReason.PREVIEW,preview=true)?:DeviceRepository.message(R.string.start_earbud_service_first)}
         fun previewIsland() {instance?.popup?.show(PopupReason.ISLAND_PREVIEW,preview=true)?:DeviceRepository.message(R.string.start_earbud_service_first)}
         fun spatialRefresh(){instance?.spatial?.refreshNow()}
@@ -57,35 +60,15 @@ class PodsService: Service() {
             val hub = instance?.hubClient ?: return
             if (dismiss) hub.dismissSmartRoutingIsland() else hub.showSmartRoutingIsland(peerName)
         }
-        fun reconnect() {instance?.control?.reconnectNow()?:DeviceRepository.start()}
+        fun reconnect() {instance?.hubClient?.reconnect()?:DeviceRepository.start()}
         fun setCallControl(flipped:Boolean) {
             val current=DeviceRepository.state.value.controls[0x24]?:return
             if(current.size<2)return
-            instance?.control?.enqueue(0x24,current.toMutableList().also{it[1]=if(flipped)2 else 3})
+            instance?.hubClient?.setCallControl(current.toMutableList().also{it[1]=if(flipped)2 else 3}.toIntArray())
         }
     }
     private val wakePolicy = OnDemandRoutingPolicy()
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
-    private lateinit var control:ControlSession
-    private val controlListener=object:ControlSession.Listener {
-        override fun onOpened(wasReadback:Boolean) {
-            lidHandler.post{connectionCardShown=wasReadback;batteriesReady=false}
-            conversation.connected()
-            smartRouting.onControlOpened()
-            spatial.controlOpened(wasReadback)
-        }
-        override fun onEvent(event:Event,session:Long)=this@PodsService.onEvent(event,session)
-        override fun onSpatialPacket(packet:ByteArray)=spatial.packet(packet)
-        override fun onLost(forReadback: Boolean) {
-            conversation.disconnected()
-            earDetection.disconnected()
-            smartRouting.disconnected()
-            spatial.disconnected(forReadback = forReadback)
-        }
-        override fun onAccepted(command:ControlCommands.Command) {
-            if(command.id==0x28)conversation.requested(command.values.first())
-        }
-    }
     private val lidHandler=Handler(Looper.getMainLooper())
     /** The hub follows the lid and selects where its opening is presented. */
     private fun lid(event:Int,presentation:Int) { lidHandler.post {
@@ -98,7 +81,7 @@ class PodsService: Service() {
             }
             HubBundles.LID_EVENT_CONFIRMED -> {
                 DeviceRepository.log(strings(R.string.lid_open_stable))
-                control.reconnectIfClosed()
+                hubClient.reconnect()
             }
             HubBundles.LID_EVENT_CLOSED -> {
                 DeviceRepository.update{it.copy(lidOpen=false)}
@@ -127,7 +110,7 @@ class PodsService: Service() {
         }.getOrDefault(false)
     }
     private fun updateAudioProfileState() {
-        if(audioReady||headsetReady) control.audioConnected() else control.audioDisconnected()
+        // HostControlSession tracks ACL/A2DP/HFP directly in com.xiaomi.bluetooth.
     }
     private fun showConnectionCard() {
         if(connectionCardShown||!batteriesReady||!audioReady)return
@@ -145,12 +128,7 @@ class PodsService: Service() {
     private val systemReceiver=object:BroadcastReceiver() {
         override fun onReceive(context:Context,intent:Intent) {
             if(intent.action==BluetoothAdapter.ACTION_STATE_CHANGED) {
-                if(intent.getIntExtra(BluetoothAdapter.EXTRA_STATE,0)==BluetoothAdapter.STATE_ON)control.requestReconnect()
-                else control.closeSocket()
-            } else if(intent.action==BluetoothDevice.ACTION_ACL_CONNECTED||intent.action==BluetoothDevice.ACTION_ACL_DISCONNECTED) {
-                val device=intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE,BluetoothDevice::class.java)
-                if(!device?.address.equals(DeviceRepository.state.value.address,true))return
-                control.linkChanged(intent.action==BluetoothDevice.ACTION_ACL_CONNECTED)
+                if(intent.getIntExtra(BluetoothAdapter.EXTRA_STATE,0)==BluetoothAdapter.STATE_ON)hubClient.reconnect()
             } else if(intent.action==BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED) {
                 val device=intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE,BluetoothDevice::class.java)
                 if(!device?.address.equals(DeviceRepository.state.value.address,true))return
@@ -197,6 +175,7 @@ class PodsService: Service() {
             onWakeRequest = { takeOver, command, value ->
                 if (::smartRouting.isInitialized) smartRouting.onWakeRequest(takeOver, command, value)
             },
+            onAacpPacket = ::onHostAacpPacket,
         )
         popup=PopupController(this){preview,island,onResult->hubClient.requestPopup(preview,island,onResult)}
         earDetection=EarDetectionController(this)
@@ -204,29 +183,36 @@ class PodsService: Service() {
         updateNotificationChannels()
         startForeground(10,notification(strings(R.string.connecting_airpods)))
         DeviceRepository.update{it.copy(running=true,message="",messageCode=0,messageControl=null,messageText=text(""))}
-        control=ControlSession(
-            this,
-            scope,
-            hubClient,
-            controlListener,
-            wakePolicy = wakePolicy,
-            setAudioGate = { mode -> spatial.setAudioGate(mode) },
-            onPageFailed = { if (::smartRouting.isInitialized) smartRouting.onPageFailed() },
-        )
-        spatial=SpatialAudio(this,write={packet->control.write(packet)},restartControl={control.restartForReadback()},
-            usesNativeControl={control.usesNativeSocket})
-        smartRouting=SmartRoutingController(this,scope,write={packet->control.write(packet)},
+        spatial=SpatialAudio(this,write={packet->hubClient.writeAacpPacket(packet)},restartControl={hubClient.reconnect()},
+            usesNativeControl={true})
+        smartRouting=SmartRoutingController(this,scope,write={packet->hubClient.writeAacpPacket(packet)},
             setAudioRoute={connect->spatial.setAudioRoute(connect)},
             isAudioConnected={isAudioRouteConnected()},
             showYieldIsland={peerName->hubClient.showSmartRoutingIsland(peerName)},
             dismissYieldIsland={hubClient.dismissSmartRoutingIsland()},
             wakePolicy = wakePolicy,
             setAudioGate = { mode -> spatial.setAudioGate(mode) },
-            requestWake = { intent, manual, reverse -> control.wakeFor(intent, manual, reverse) },
-            retireStandby = { control.retireStandby() },
-            hasPendingControlWork = { control.hasPendingWork() },
+            requestWake = { _, _, _ -> false },
+            retireStandby = { hubClient.retireStandby() },
+            hasPendingControlWork = { DeviceRepository.state.value.pending.isNotEmpty() },
         )
         spatial.start()
+        scope.launch {
+            var wasConnected = false
+            DeviceRepository.state.map { it.connected }.distinctUntilChanged().collect { nowConnected ->
+                if (nowConnected && !wasConnected) {
+                    conversation.connected()
+                    smartRouting.onControlOpened()
+                    spatial.controlOpened(false)
+                } else if (!nowConnected && wasConnected) {
+                    conversation.disconnected()
+                    earDetection.disconnected()
+                    smartRouting.disconnected()
+                    spatial.disconnected(false)
+                }
+                wasConnected = nowConnected
+            }
+        }
         registerReceiver(systemReceiver,IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply{
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED);addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
             addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
@@ -234,7 +220,6 @@ class PodsService: Service() {
             addAction(Intent.ACTION_SCREEN_OFF);addAction(Intent.ACTION_SCREEN_ON)
         },RECEIVER_EXPORTED)
         receiverRegistered=true
-        control.start()
         // The hub's readings arrive without an AACP event; the notification follows them as well.
         scope.launch {
             DeviceRepository.state.map{it.batteries.content()}.distinctUntilChanged().collect {
@@ -260,6 +245,14 @@ class PodsService: Service() {
             .setContentTitle(DeviceRepository.state.value.name).setContentText(text)
             .setContentIntent(intent).setOngoing(true).setSilent(true).build()
     }
+    private fun onHostAacpPacket(packet: ByteArray) {
+        if (packet.size > 4 && packet[4].toInt() == 0x17) {
+            spatial.packet(packet)
+            return
+        }
+        Aacp.decode(packet)?.let { onEvent(it, 0L) }
+    }
+
     private fun onEvent(event:Event,session:Long) {
         if(event is Event.Motion){spatial.onMotion(event);return}
         if(event is Event.MotionAcknowledgement){spatial.acknowledge(event);return}
@@ -272,11 +265,10 @@ class PodsService: Service() {
             }
             is Event.Control -> {
                 DeviceRepository.rememberControl(event.id, event.value)
-                control.onControl(event,session)
                 if(event.id==0x28)conversation.configured()
                 smartRouting.onControl(event)
             }
-            is Event.Equalizer -> control.onEqualizer(event)
+            is Event.Equalizer -> Unit
             is Event.CardStatus -> {
                 if(DeviceRepository.state.value.cardStatus!=event.flags)DeviceRepository.log(strings(R.string.earbud_card_status, event.flags.joinToString(",")))
                 DeviceRepository.update{it.copy(cardStatus=event.flags)}
@@ -328,7 +320,7 @@ class PodsService: Service() {
         conversation.close()
         earDetection.close()
         smartRouting.close()
-        scope.cancel();control.close()
+        scope.cancel()
         popup.close();if(receiverRegistered)unregisterReceiver(systemReceiver)
         DeviceRepository.update{it.copy(running=false,connected=false,status=text(R.string.earbud_service_stopped),batteries=emptyMap(),controls=emptyMap(),equalizer=null,pending=emptySet(),adaptiveTarget=null,lidOpen=null,wearing=null,earDetectionStatus=text(R.string.earbud_service_stopped))}
         FrameworkBridge.publish();DeviceRepository.flushDiagnostics();super.onDestroy()

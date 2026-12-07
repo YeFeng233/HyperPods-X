@@ -54,7 +54,8 @@ class HubClient(
     private val onAudioActivity:(musicActive:Boolean,enteringCall:Boolean)->Unit={ _, _ -> },
     private val onSmartRoutingReverse:()->Unit={},
     private val onWakeRequest:(takeOver:Boolean, command:String?, value:Int)->Unit={ _, _, _ -> },
-) : ControlSession.Host {
+    private val onAacpPacket:(ByteArray)->Unit={},
+) {
     private val strings = context.stringResolver()
     private val context=context.applicationContext
     private val main=Handler(Looper.getMainLooper())
@@ -67,21 +68,11 @@ class HubClient(
     private var hubDeath:IBinder.DeathRecipient?=null
     private val callbackLock = Any()
     private var activeCallback: IBinder? = null
-    private val aacp = MutableStateFlow<NativeAacp?>(null)
-    override val nativeAacp = aacp.asStateFlow()
     @Volatile private var closed=false
     private var retry:Job?=null
     private var backoffMs=MIN_BACKOFF_MS
     private val popupCredential=PendingIntent.getActivity(this.context,21,Intent(this.context,DeviceSettingsActivity::class.java)
         .putExtra("device_address",DeviceRepository.state.value.address),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    private val controlTarget=PendingIntent.getBroadcast(this.context,26,
-        Intent(this.context,NativeControlReceiver::class.java).setAction(NativeControlWire.COMMAND),
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
-
-    class NativeAacp(val host: IBinder, val session: Long, val address: String) {
-        // The host sends complete frames. Backpressure must not stall the ROM's reader.
-        val packets = Channel<ByteArray>(384, BufferOverflow.DROP_OLDEST)
-    }
 
     /** Each host generation gets its own callback. */
     private fun callbackFor(binder: IBinder) = object:Binder() {
@@ -96,7 +87,7 @@ class HubClient(
                 when(code) {
                     HubWire.ON_STATE -> DeviceRepository.hub(HubBundles.State.from(payload))
                     HubWire.ON_LID -> onLid(payload.getInt("event"),HubBundles.lidPopup(payload))
-                    HubWire.ON_AACP -> receiveAacp(binder, HubBundles.AacpPacket.from(payload))
+                    HubWire.ON_AACP -> HubBundles.AacpPacket.from(payload).packet()?.let(onAacpPacket)
                     HubWire.ON_AUDIO_ACTIVITY -> onAudioActivity(
                         payload.getBoolean("musicActive", false),
                         payload.getBoolean("enteringCall", false),
@@ -107,67 +98,72 @@ class HubClient(
                         payload.getString(HubWire.EXTRA_COMMAND),
                         payload.getInt(HubWire.EXTRA_CONTROL_VALUE, 0),
                     )
+                    HubWire.ON_MESSAGE -> handleHostMessage(HubBundles.HostMessage.from(payload))
                 }
             }
             return true
         }
     }
 
-    private fun receiveAacp(binder: IBinder, update: HubBundles.AacpPacket) {
-        val current = aacp.value
-        val session = update.session()
-        val address = update.address()
-        if (!update.connected()) {
-            if (current?.session == session) clearAacp()
-            return
+    private fun handleHostMessage(msg: HubBundles.HostMessage) {
+        when (msg.code()) {
+            HubWire.MSG_CONTROL_TIMEOUT -> DeviceRepository.message(R.string.setting_unconfirmed, msg.arg())
+            HubWire.MSG_CONTROL_REJECTED -> DeviceRepository.message(R.string.setting_not_writable)
         }
-        if (session <= 0 || !address.equals(DeviceRepository.state.value.address, true)) return
-        val link = if (current?.session == session) current else {
-            clearAacp()
-            NativeAacp(binder, session, address).also { aacp.value = it }
-        }
-        update.packet()?.let { link.packets.trySend(it) }
     }
 
-    private fun clearAacp() {
-        val current = aacp.value
-        aacp.value = null
-        current?.packets?.cancel()
+    fun setControl(id: Int, values: IntArray) {
+        scope.launch {
+            val binder = hub ?: run {
+                DeviceRepository.message(R.string.connect_earbuds_first)
+                return@launch
+            }
+            call(binder, HubWire.SET_CONTROL, HubBundles.SetControl(id, values).toBundle())
+        }
     }
 
-    override fun canOpenDirect(address: String, allowOnDemand: Boolean): Boolean {
+    fun setEqualizer(values: IntArray) {
+        scope.launch {
+            val binder = hub ?: run {
+                DeviceRepository.message(R.string.connect_earbuds_first)
+                return@launch
+            }
+            call(binder, HubWire.SET_EQUALIZER, HubBundles.SetControl(com.hyper.podsrx.protocol.ControlCommands.EQUALIZER, values).toBundle())
+        }
+    }
+
+    fun setCallControl(values: IntArray) {
+        scope.launch {
+            val binder = hub ?: return@launch
+            call(binder, HubWire.SET_CALL_CONTROL, HubBundles.SetControl(com.hyper.podsrx.protocol.ControlCommands.CALL, values).toBundle())
+        }
+    }
+
+    fun reconnect() {
+        scope.launch {
+            val binder = hub ?: return@launch
+            call(binder, HubWire.RECONNECT, Bundle())
+        }
+    }
+
+    fun syncConfig() {
+        scope.launch {
+            val binder = hub ?: return@launch
+            call(binder, HubWire.SYNC_CONFIG, Bundle())
+        }
+    }
+
+    fun writeAacpPacket(packet: ByteArray): Boolean {
         val binder = hub ?: return false
-        if (aacp.value != null) return false
-        val (status, result) = runCatching {
-            transact(
-                binder,
-                HubWire.AACP_ROUTE,
-                Bundle().apply {
-                    putString("address", address)
-                    putBoolean(HubWire.EXTRA_ON_DEMAND, allowOnDemand)
-                },
-            )
-        }.getOrNull() ?: return false
-        return status == HubWire.OK && result.getInt("route") == HubWire.AACP_DIRECT && hub === binder && aacp.value == null
+        val addr = DeviceRepository.state.value.address
+        val request = HubBundles.AacpPacket(0L, addr, true, packet)
+        return runCatching { transact(binder, HubWire.WRITE_AACP, request.toBundle()).first == HubWire.OK }
+            .getOrDefault(false)
     }
 
-    override suspend fun retireStandby(): Boolean = withContext(dispatcher) {
+    suspend fun retireStandby(): Boolean = withContext(dispatcher) {
         val binder = hub ?: return@withContext false
         runCatching { transact(binder, HubWire.RETIRE_STANDBY, Bundle()).first == HubWire.OK }.getOrDefault(false)
-    }
-
-    override fun writeAacp(link: NativeAacp, packet: ByteArray): Boolean {
-        if (aacp.value !== link) return false
-        val request = HubBundles.AacpPacket(link.session, link.address, true, packet)
-        return runCatching { transact(link.host, HubWire.WRITE_AACP, request.toBundle()).first == HubWire.OK }
-            .getOrDefault(false)
-    }
-
-    override fun restartNativeAacp(link: NativeAacp): Boolean {
-        if (aacp.value !== link) return false
-        val request = HubBundles.AacpPacket(link.session, link.address, true, null)
-        return runCatching { transact(link.host, HubWire.RESTART_AACP, request.toBundle()).first == HubWire.OK }
-            .getOrDefault(false)
     }
 
     private val readyReceiver=object:BroadcastReceiver() {
@@ -190,16 +186,6 @@ class HubClient(
     fun controlBatteries(values:List<Battery>) { controlBatteries.value=values }
 
     fun pushKeys() { scope.launch{sendKeys()} }
-
-    /** Persists the ROM model code before a direct fallback session is handed back to AirCore. */
-    override suspend fun prepareNativeHandoff(): Boolean = withContext(dispatcher) {
-        val binder = hub ?: return@withContext false
-        val state = DeviceRepository.state.value
-        val result = runCatching {
-            transact(binder, HubWire.PUSH_CONTROL, control(state, controlBatteries.value).toBundle())
-        }.getOrNull() ?: return@withContext false
-        result.first == HubWire.OK && result.second.getBoolean("nativePrepared")
-    }
 
     /** Which hooks each scoped process installed, as the hub collected them. */
     fun refreshDiagnostics() {
@@ -263,10 +249,7 @@ class HubClient(
     fun close() {
         closed=true
         runCatching{context.unregisterReceiver(readyReceiver)}
-        // The hub keeps the control readings but stops trusting the session at once.
-        val binder=hub
         scope.cancel()
-        if(binder!=null)runCatching{transact(binder,HubWire.PUSH_CONTROL,HubBundles.Control.DISCONNECTED.toBundle())}
         drop()
         DeviceRepository.update{it.copy(hub=null,hubStatus=text(R.string.hub_disconnected))}
     }
@@ -280,7 +263,7 @@ class HubClient(
         val callback = callbackFor(binder)
         synchronized(callbackLock) { activeCallback = callback }
         val (status,reply)=runCatching{transact(binder,HubWire.HELLO,
-            HubBundles.Hello(HubWire.VERSION,callback,DeviceRepository.state.value.address,popupCredential,controlTarget).toBundle())}
+            HubBundles.Hello(HubWire.VERSION,callback,DeviceRepository.state.value.address,popupCredential,null).toBundle())}
             .getOrElse{drop();scheduleRetry(text(R.string.hub_handshake_failed, it.javaClass.simpleName));return}
         when(status) {
             HubWire.OK -> Unit
@@ -348,7 +331,6 @@ class HubClient(
         hub=null;hubDeath=null
         synchronized(callbackLock) {
             activeCallback = null
-            clearAacp()
         }
         if(binder!=null&&recipient!=null)runCatching{binder.unlinkToDeath(recipient,0)}
     }

@@ -323,5 +323,11 @@ public class HubBundlesTest {
         assertTrue(readState.spatialTrackingActive);
         assertEquals(75, readState.spatialCalibrationProgress);
         assertTrue(state.sameContent(readState));
+
+        HubBundles.State headless = new HubBundles.State("AA:BB:CC:DD:EE:FF", readings(), HubBundles.LID_OPEN,
+            0x2027, control, false, true, HubBundles.SCAN_LIVE,
+            10, 8, 12, 8, 999L, 123456L, true);
+        assertFalse(headless.appAlive);
+        assertTrue(headless.controlAlive());
     }
 }

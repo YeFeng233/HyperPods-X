@@ -83,6 +83,8 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     final HubReader reader = HubReader.local(() -> this.state);
     private BroadcastReceiver receiver;
     private NativeAacpHost nativeAacp;
+    private SpatialBridgeClient spatialClient;
+    private HostControlSession controlSession;
     private Object airCoreManager;
     private Method airCoreRetry;
 
@@ -90,12 +92,14 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     private final BatteryLedger ledger = new BatteryLedger();
     private BatteryAlerts alerts;
     private HubBundles.Control control = HubBundles.Control.DISCONNECTED;
+    private boolean spatialAudioRoute, spatialAvailable, spatialPending, spatialCalibrated;
+    private int spatialMode = SpatialWire.MODE_UNKNOWN;
     /** Written under the lock, read anywhere. */
     private volatile String address;
     private int product = -1;
     private IBinder callback;
     private IBinder.DeathRecipient death;
-    private PendingIntent popupCredential, controlTarget;
+    private PendingIntent popupCredential;
     private long controlLostAt;
     private long lastHeardAt;
     private long lastPanelWakeAt;
@@ -161,6 +165,80 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             Compatibility.failed("Native AACP", error);
             DiagnosticLog.w(TAG, "Native AACP bridge unavailable", error);
         }
+        host.spatialClient = SpatialBridgeClient.install(context);
+        host.controlSession = new HostControlSession(context, preferences, host.nativeAacp, host.spatialClient,
+            new HostControlSession.Listener() {
+                @Override public void onStateChanged() {
+                    host.refreshControlFromSession();
+                }
+
+                @Override public void onBatteries(List<Battery> batteries) {
+                    synchronized (host) {
+                        host.ledger.apply(batteries, true, true, SystemClock.elapsedRealtime());
+                    }
+                    host.sight();
+                    host.alert();
+                    host.publish();
+                    host.scan.refresh();
+                }
+
+                @Override public void onProximityKeys(String addr, byte[] irk, byte[] enc) {
+                    synchronized (host) {
+                        if (host.closed || !addr.equalsIgnoreCase(host.address)) return;
+                        try {
+                            if (irk != null) host.keys.put(addr, KeyVault.IRK, irk);
+                            if (enc != null) host.keys.put(addr, KeyVault.ENC, enc);
+                        } catch (Exception error) {
+                            DiagnosticLog.w(TAG, "Host KeyVault store failed", error);
+                        }
+                    }
+                    host.publish();
+                    host.scan.refresh();
+                }
+
+                @Override public void onHostMessage(int code, String arg) {
+                    host.callApp(HubWire.ON_MESSAGE, new HubBundles.HostMessage(code, arg).toBundle());
+                }
+
+                @Override public void onRawPacket(long session, String addr, byte[] packet) {
+                    IBinder target;
+                    synchronized (host) { target = host.callback; }
+                    if (target != null && host.controlSession != null && !host.controlSession.usesNativeSocket()) {
+                        send(target, HubWire.ON_AACP, new HubBundles.AacpPacket(session, addr, true, packet).toBundle());
+                    }
+                }
+
+                @Override public void onConnectionChanged(boolean connected, boolean forReadback) {
+                    synchronized (host) {
+                        if (!connected && !forReadback) {
+                            host.controlLostAt = SystemClock.elapsedRealtime();
+                        }
+                    }
+                    if (connected && host.nativeAacp != null) {
+                        String model = host.controlSession.currentModel();
+                        if (!model.isEmpty() && host.nativeAacp.rememberModel(model)) {
+                            host.retryAirCore();
+                        }
+                    }
+                    host.sight();
+                    host.refreshControlFromSession();
+                }
+            });
+        if (host.nativeAacp != null) {
+            host.nativeAacp.setHostListener(new NativeAacpHost.HostListener() {
+                @Override public void onConnected(long session, String addr) {
+                    host.controlSession.onNativeConnected(session, addr);
+                }
+
+                @Override public void onPacket(long session, String addr, byte[] packet) {
+                    host.controlSession.onNativePacket(session, addr, packet);
+                }
+
+                @Override public void onDisconnected(long session, String addr) {
+                    host.controlSession.onNativeDisconnected(session, addr);
+                }
+            });
+        }
         instance = host;
         host.startAudioMonitor();
         host.widget.start();
@@ -224,24 +302,45 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
 
     @Override public String address() { return address; }
 
-    synchronized PendingIntent controlTarget() { return controlTarget; }
-
-    boolean requestSpatialMode(String target, int mode) {
-        PendingIntent command;
+    private void refreshControlFromSession() {
+        if (controlSession == null) return;
         synchronized (this) {
-            if (closed || !ReloadLifecycle.canStartOperation() || callback == null || address.isEmpty() ||
-                    !address.equalsIgnoreCase(target) || !control.canRequestSpatialMode(mode)) return false;
-            command = controlTarget;
+            if (closed) return;
+            control = controlSession.buildControlSnapshot(
+                spatialAudioRoute, spatialMode, spatialAvailable, spatialPending, spatialCalibrated);
         }
-        if (command == null) return false;
-        try {
-            command.send(context, 0, new Intent().putExtra("address", target)
-                .putExtra("created", SystemClock.elapsedRealtime()).putExtra("command", "spatial").putExtra("value", mode));
-            return true;
-        } catch (PendingIntent.CanceledException error) {
-            DiagnosticLog.w(TAG, "Native spatial command unavailable", error);
+        sight();
+        publish();
+        scan.refresh();
+    }
+
+    boolean handleNativeControlCommand(String target, String command, int value) {
+        if (closed || !ReloadLifecycle.canStartOperation() || address.isEmpty() || !address.equalsIgnoreCase(target)) {
             return false;
         }
+        if ("spatial".equals(command)) {
+            return requestSpatialMode(target, value);
+        }
+        return controlSession != null && controlSession.enqueuePanelCommand(command, value);
+    }
+
+    boolean requestSpatialMode(String target, int mode) {
+        synchronized (this) {
+            if (closed || !ReloadLifecycle.canStartOperation() || address.isEmpty() ||
+                    !address.equalsIgnoreCase(target) || !control.canRequestSpatialMode(mode)) return false;
+        }
+        if (spatialClient != null && mode != SpatialWire.MODE_HEAD_TRACKING) {
+            boolean fixed = mode == SpatialWire.MODE_FIXED;
+            new Thread(() -> {
+                spatialClient.setFixed(target, fixed);
+                synchronized (this) {
+                    spatialMode = mode;
+                }
+                refreshControlFromSession();
+            }, "hyperpods-spatial-mode").start();
+            return true;
+        }
+        return false;
     }
 
     boolean hasNativeAacp(String target) {
@@ -725,11 +824,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     boolean requestAncFromHost(String target, int value) {
         if (closed || !ReloadLifecycle.isActive() || !isSmartRoutingEnabled() || value < 1 || value > 4) return false;
         if (target == null || !target.equalsIgnoreCase(address)) return false;
-        synchronized (this) {
-            if (callback == null) return false;
-        }
-        requestWakeFromHost(false, "anc", value);
-        return true;
+        return controlSession != null && controlSession.enqueuePanelCommand("anc", value);
     }
 
     void requestWakeFromHost(boolean takeOver) {
@@ -789,10 +884,9 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         synchronized (this) {
             if (closed || callback != dead) return;
             unlinkCallback();
-            loseControl();
         }
         smartRoutingIsland.dismiss();
-        DiagnosticLog.i(TAG, "App left the hub");
+        DiagnosticLog.i(TAG, "App left the hub (host session remains active)");
         sight();
         publish();
         scan.refresh();
@@ -808,11 +902,26 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         if (next == null || next.isEmpty() || next.equalsIgnoreCase(address)) return;
         address = next;
         if (nativeAacp != null) nativeAacp.bind(next);
+        if (controlSession != null) controlSession.bind(next);
         keys.forgetUnless(next);
         ledger.clear();
         alerts = notifier.restore(next);
         product = -1;
         DiagnosticLog.i(TAG, "Hub bound to a new headset");
+    }
+
+    private void unbindDevice() {
+        synchronized (this) {
+            address = "";
+            loseControl();
+            if (nativeAacp != null) nativeAacp.bind("");
+            if (controlSession != null) controlSession.bind("");
+            keys.forgetUnless("");
+            ledger.clear();
+            product = -1;
+        }
+        publish();
+        scan.refresh();
     }
 
     @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
@@ -847,19 +956,40 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                 HubBundles.Control next = HubBundles.Control.from(request);
                 synchronized (this) {
                     if (callback == null) return HubWire.DENIED;
-                    if (control.connected && !next.connected) controlLostAt = SystemClock.elapsedRealtime();
-                    control = next;
-                    ledger.apply(next.batteries, true, true, SystemClock.elapsedRealtime());
+                    spatialAudioRoute = next.audioRoute;
+                    spatialMode = next.spatialMode;
+                    spatialAvailable = next.spatialAvailable;
+                    spatialPending = next.spatialPending;
+                    spatialCalibrated = next.spatialCalibrated;
                 }
-                boolean nativePrepared = nativeAacp != null && nativeAacp.rememberModel(next.model);
-                response.putBoolean("nativePrepared", nativePrepared);
-                if (nativePrepared) retryAirCore();
-                sight();
-                alert();
-                publish();
-                scan.refresh();
+                refreshControlFromSession();
                 return HubWire.OK;
             }
+            case HubWire.SET_CONTROL: {
+                HubBundles.SetControl req = HubBundles.SetControl.from(request);
+                return controlSession != null && controlSession.enqueueControl(req.id(), req.values())
+                    ? HubWire.OK : HubWire.FAILED;
+            }
+            case HubWire.SET_EQUALIZER: {
+                HubBundles.SetControl req = HubBundles.SetControl.from(request);
+                return controlSession != null && controlSession.enqueueEqualizer(req.values())
+                    ? HubWire.OK : HubWire.FAILED;
+            }
+            case HubWire.SET_CALL_CONTROL: {
+                HubBundles.SetControl req = HubBundles.SetControl.from(request);
+                return controlSession != null && controlSession.enqueueCallControl(req.values())
+                    ? HubWire.OK : HubWire.FAILED;
+            }
+            case HubWire.RECONNECT:
+                if (controlSession != null) controlSession.reconnectNow();
+                return HubWire.OK;
+            case HubWire.SYNC_CONFIG:
+                if (controlSession != null) controlSession.syncConfig();
+                publish();
+                return HubWire.OK;
+            case HubWire.UNBIND_DEVICE:
+                unbindDevice();
+                return HubWire.OK;
             case HubWire.PUSH_KEYS: {
                 HubBundles.Keys pushed = HubBundles.Keys.from(request);
                 synchronized (this) {
@@ -902,8 +1032,12 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             case HubWire.WAKE_FOR_CONTROL:
                 requestWakeFromHost(request.getBoolean(HubWire.EXTRA_WAKE_TAKEOVER, false));
                 return HubWire.OK;
-            case HubWire.WRITE_AACP:
-                return nativeAacp != null && nativeAacp.write(HubBundles.AacpPacket.from(request)) ? HubWire.OK : HubWire.FAILED;
+            case HubWire.WRITE_AACP: {
+                HubBundles.AacpPacket packet = HubBundles.AacpPacket.from(request);
+                if (nativeAacp != null && nativeAacp.write(packet)) return HubWire.OK;
+                return controlSession != null && controlSession.writeRawPacket(packet.packet())
+                    ? HubWire.OK : HubWire.FAILED;
+            }
             case HubWire.RESTART_AACP:
                 return nativeAacp != null && nativeAacp.restart(HubBundles.AacpPacket.from(request)) ? HubWire.OK : HubWire.FAILED;
             case HubWire.SMART_ROUTING_ISLAND: {
@@ -958,9 +1092,6 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             callback = link;
             death = recipient;
             popupCredential = hello.popupCredential;
-            controlTarget = hello.controlTarget;
-            // A fresh app has not reported its session yet.
-            loseControl();
             bind(hello.address);
             if (nativeAacp != null) nativeAacp.subscribe(link);
         }

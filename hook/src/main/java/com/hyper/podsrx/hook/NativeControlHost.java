@@ -1,6 +1,5 @@
 package com.hyper.podsrx.hook;
 
-import android.app.PendingIntent;
 import android.bluetooth.BluetoothDevice;
 import android.content.ContentProvider;
 import android.content.Context;
@@ -304,20 +303,14 @@ final class NativeControlHost {
 
     private boolean send(String command, int value) {
         HubHost hub = HubHost.current();
-        // The app hands this over when it joins the hub; it outlives the app's process.
-        PendingIntent callback = hub == null ? null : hub.controlTarget();
         String registeredAddress = preferences.getString("address", "");
-        if (callback == null || !matches(registeredAddress) || !preferences.getBoolean("native_connected", false) ||
+        if (hub == null || !matches(registeredAddress) || !preferences.getBoolean("native_connected", false) ||
             preferences.getLong("panel_readback_until", 0) != 0) return false;
-        try {
-            callback.send(context, 0, new Intent().putExtra("address", registeredAddress)
-                .putExtra("created", SystemClock.elapsedRealtime()).putExtra("command", command).putExtra("value", value));
-            DiagnosticLog.i("HyperPods-X", "Forwarded native panel " + command + " request: " + value);
-            return true;
-        } catch (PendingIntent.CanceledException error) {
-            scheduleNotify();
-            return false;
+        boolean accepted = hub.handleNativeControlCommand(registeredAddress, command, value);
+        if (accepted) {
+            DiagnosticLog.i("HyperPods-X", "Handled native panel " + command + " request in host: " + value);
         }
+        return accepted;
     }
 
     private void scheduleNotify() {

@@ -291,10 +291,36 @@ object DeviceRepository {
     fun hub(h:HubBundles.State) {
         val offset=System.currentTimeMillis()-android.os.SystemClock.elapsedRealtime()
         val readings=h.readings.mapValues{it.value.copy(updated=it.value.updated+offset)}
-        update{it.copy(hub=h,batteries=if(h.address.equals(it.address,true))readings else it.batteries,
-            lidOpen=when(h.lid){HubBundles.LID_OPEN->true;HubBundles.LID_CLOSED->false;else->null},
-            broadcasts=h.broadcasts,trustedBroadcasts=h.trusted,proximityCandidates=h.candidates,identityMatches=h.matches,
-            lastHeardElapsedMs=if(h.address.equals(it.address,true) && h.lastHeardAt > 0L) h.lastHeardAt else it.lastHeardElapsedMs)}
+        update{ s ->
+            val bound = h.address.equals(s.address, true)
+            val nextControls = if (bound) h.control.controls.mapValues { (_, v) -> v.toList() } else s.controls
+            val nextEq = if (bound) h.control.equalizer?.toList() else s.equalizer
+            val nextPending = if (bound) h.control.pendingIds.toSet() else s.pending
+            val nextConnected = if (bound) h.control.connected else s.connected
+            val nextStatus = when {
+                !bound -> s.status
+                h.control.refreshUntil > android.os.SystemClock.elapsedRealtime() -> text(R.string.reading_settings)
+                h.control.connected && nextControls.isNotEmpty() -> text(R.string.connected)
+                h.control.connected -> text(R.string.reading_earbud_state)
+                else -> text(R.string.waiting_earbuds)
+            }
+            s.copy(
+                hub=h,
+                batteries=if(bound)readings else s.batteries,
+                lidOpen=when(h.lid){HubBundles.LID_OPEN->true;HubBundles.LID_CLOSED->false;else->null},
+                broadcasts=h.broadcasts,trustedBroadcasts=h.trusted,proximityCandidates=h.candidates,identityMatches=h.matches,
+                lastHeardElapsedMs=if(bound && h.lastHeardAt > 0L) h.lastHeardAt else s.lastHeardElapsedMs,
+                connected=nextConnected,
+                model=if (bound && h.control.model.isNotBlank()) h.control.model else s.model,
+                name=if (bound && h.control.name.isNotBlank()) h.control.name else s.name,
+                firmware=if (bound && h.control.firmware.isNotBlank()) h.control.firmware else s.firmware,
+                controls=nextControls,
+                equalizer=nextEq,
+                pending=nextPending,
+                controlRefreshUntil=if (bound) h.control.refreshUntil else s.controlRefreshUntil,
+                status=nextStatus,
+            )
+        }
         if(h.product>=0)product(h.product)
         saveDiagnostics()
     }

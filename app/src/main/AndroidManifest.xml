@@ -36,7 +36,6 @@
             android:authorities="${applicationId}.bridge"
             android:exported="true"
             android:permission="android.permission.BLUETOOTH_CONNECT" />
-        <receiver android:name=".device.NativeControlReceiver" android:exported="false" />
         <receiver android:name=".device.BootReceiver" android:exported="false">
             <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
         </receiver>
