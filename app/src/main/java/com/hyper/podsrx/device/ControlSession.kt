@@ -369,14 +369,15 @@ class ControlSession(
                     continue
                 }
                 // A control-only ACL can remain while the earbuds are serving another phone. Do
-                // not page that link from the background; wait until this phone is being used.
-                if(audio==false&&!phoneInUse()){
+                // not page that link from the background unless Smart Routing is enabled.
+                val smartRoutingActive = DeviceRepository.state.value.let { it.vendorSpoof && it.smartRouting }
+                if(audio==false&&!smartRoutingActive&&!phoneInUse()){
                     DeviceRepository.update{it.copy(status=text(R.string.waiting_audio_connection))}
                     withTimeoutOrNull(PHONE_RECHECK_MS){reconnect.receive()}
                     continue
                 }
                 // A direct socket can page the headset away from the device it is playing on.
-                if(!phoneInUse()){
+                if(!smartRoutingActive&&!phoneInUse()){
                     DeviceRepository.update{it.copy(status=text(R.string.waiting_audio_connection))}
                     withTimeoutOrNull(PHONE_RECHECK_MS){reconnect.receive()}
                     continue

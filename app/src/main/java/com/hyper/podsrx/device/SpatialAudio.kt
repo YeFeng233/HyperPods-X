@@ -200,6 +200,12 @@ class SpatialAudio(
         }
     }
     fun refreshNow(){wake.trySend(Unit)}
+    suspend fun setAudioRoute(connect: Boolean): Boolean {
+        val addr = DeviceRepository.state.value.address
+        if (addr.isBlank()) return false
+        val answer = request(SpatialWire.AUDIO_ROUTE, Bundle().apply { putBoolean("connect", connect) }, address = addr)
+        return answer.getBoolean("ok")
+    }
     private suspend fun refresh(){
         val current=DeviceRepository.state.value
         if(current.address.isEmpty())return
@@ -220,6 +226,14 @@ class SpatialAudio(
             }
             val available = b.getBoolean("available")
             val codec = b.getString(BluetoothAudioWire.QUERY).orEmpty()
+            val localMac = b.getString("localMac").orEmpty()
+            val vendorSpoofInstalled = b.getBoolean("vendorSpoofInstalled", false)
+            DeviceRepository.update {
+                it.copy(
+                    vendorSpoofInstalled = if (bridgeReady) vendorSpoofInstalled else it.vendorSpoofInstalled,
+                    localBluetoothMac = localMac.ifBlank { it.localBluetoothMac },
+                )
+            }
             state{it.copy(capable=available,available=available,enabled=b.getBoolean("enabled"),
                 codec=codec,rendering=b.getBoolean("rendering"),headAvailable=hasHead,
                 route=b.getBoolean("route"),compatible=compatible,bridge=bridgeReady,nativeActive=forwarding&&tracking,

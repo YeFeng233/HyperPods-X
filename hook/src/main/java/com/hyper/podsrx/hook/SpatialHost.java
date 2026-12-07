@@ -51,6 +51,7 @@ final class SpatialHost extends Binder {
     private Object routingListener;
     private Method removeRoutingListener;
     private BluetoothProfile profile;
+    private BluetoothProfile headsetProfile;
     private String address = "";
     private String attempted = "";
     private boolean fixed;
@@ -117,7 +118,11 @@ final class SpatialHost extends Binder {
             }
         }
     };
-    private final SharedPreferences.OnSharedPreferenceChangeListener configListener = (ignored, key) -> {
+    private final SharedPreferences.OnSharedPreferenceChangeListener configListener = (prefs, key) -> {
+        if (key == null || BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE.equals(key)) {
+            BluetoothAudioNative.setVendorSpoofEnabled(
+                prefs.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false));
+        }
         if (key == null || "address".equals(key) || "enabled".equals(key)) main.post(this::refresh);
     };
     private final AudioManager.OnModeChangedListener modeListener = ignored -> refresh();
@@ -132,14 +137,22 @@ final class SpatialHost extends Binder {
                     adapter.closeProfileProxy(type, connected);
                     return;
                 }
-                profile = connected;
-                refresh();
+                if (type == BluetoothProfile.HEADSET) {
+                    headsetProfile = connected;
+                } else {
+                    profile = connected;
+                    refresh();
+                }
             }
         }
         @Override public void onServiceDisconnected(int type) {
             synchronized (SpatialHost.this) {
-                profile = null;
-                refresh();
+                if (type == BluetoothProfile.HEADSET) {
+                    headsetProfile = null;
+                } else {
+                    profile = null;
+                    refresh();
+                }
             }
         }
     };
@@ -168,11 +181,14 @@ final class SpatialHost extends Binder {
         context.registerReceiver(routes, routeFilter, android.Manifest.permission.BLUETOOTH_PRIVILEGED,
             main, Context.RECEIVER_EXPORTED);
         config.registerOnSharedPreferenceChangeListener(configListener);
+        BluetoothAudioNative.setVendorSpoofEnabled(
+            config.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false));
         audio.addOnModeChangedListener(context.getMainExecutor(), modeListener);
         audio.registerAudioDeviceCallback(devices, main);
         observeMediaRoute();
         refresh();
         adapter.getProfileProxy(context, profileListener, BluetoothProfile.A2DP);
+        adapter.getProfileProxy(context, profileListener, BluetoothProfile.HEADSET);
         context.sendBroadcast(new Intent(BluetoothAudioWire.READY).setPackage(SpatialWire.APP));
         DiagnosticLog.i(TAG, "Bluetooth audio bridge ready");
     }
@@ -393,6 +409,11 @@ final class SpatialHost extends Binder {
             startTracking(token);
             return status(true, 0);
         }
+        if (operation == SpatialWire.AUDIO_ROUTE) {
+            boolean connect = request.getBoolean("connect", true);
+            boolean ok = setAudioRoute(target, connect);
+            return status(ok, ok ? 0 : R.string.hook_audio_request_failed);
+        }
         if (operation != SpatialWire.QUERY) return status(false, R.string.hook_unknown_bridge_command);
         int nativeStatus = BluetoothAudioNative.status();
         Bundle response = status(true, available ? 0 : unavailableStatus());
@@ -404,6 +425,8 @@ final class SpatialHost extends Binder {
         response.putBoolean("nativeActive", client != null);
         response.putBoolean("headAvailable", client != null && (nativeStatus & BluetoothAudioNative.TRACKING) != 0);
         response.putString(BluetoothAudioWire.QUERY, codec ? "AAC-ELD" : "");
+        response.putString("localMac", localBluetoothAddress());
+        response.putBoolean("vendorSpoofInstalled", BluetoothAudioNative.vendorSpoofInstalled());
         return response;
     }
 
@@ -418,6 +441,51 @@ final class SpatialHost extends Binder {
         response.putBoolean("ok", ok);
         if (resource != 0) response.putString("status", HookStrings.get(context, resource));
         return response;
+    }
+
+    private String localBluetoothAddress() {
+        try {
+            String local = adapter == null ? null : adapter.getAddress();
+            return local != null && !local.equals("02:00:00:00:00:00") ? local : "";
+        } catch (RuntimeException error) {
+            return "";
+        }
+    }
+
+    private boolean setAudioRoute(String deviceAddress, boolean connect) {
+        if (adapter == null || deviceAddress == null || deviceAddress.isEmpty()) return false;
+        BluetoothDevice device;
+        try {
+            device = adapter.getRemoteDevice(deviceAddress);
+        } catch (IllegalArgumentException error) {
+            return false;
+        }
+        boolean a2dpOk = applyProfileRoute(profile, device, connect, "A2DP");
+        boolean hfpOk = applyProfileRoute(headsetProfile, device, connect, "HFP");
+        return a2dpOk || hfpOk;
+    }
+
+    private boolean applyProfileRoute(BluetoothProfile proxy, BluetoothDevice device, boolean connect, String label) {
+        if (proxy == null) return false;
+        try {
+            Method setPolicy = proxy.getClass().getMethod("setConnectionPolicy", BluetoothDevice.class, int.class);
+            setPolicy.invoke(proxy, device, connect ? 100 : 0);
+            if (connect) {
+                Method connectMethod = proxy.getClass().getMethod("connect", BluetoothDevice.class);
+                connectMethod.invoke(proxy, device);
+            } else if (proxy.getConnectionState(device) != BluetoothProfile.STATE_DISCONNECTED) {
+                try {
+                    Method disconnectMethod = proxy.getClass().getMethod("disconnect", BluetoothDevice.class);
+                    disconnectMethod.invoke(proxy, device);
+                } catch (NoSuchMethodException ignored) {
+                    // setConnectionPolicy(device, 0) already initiates disconnect on modern AOSP.
+                }
+            }
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            DiagnosticLog.w(TAG, "Audio route update failed for " + label, error);
+            return false;
+        }
     }
 
     private synchronized void close() {
@@ -438,7 +506,9 @@ final class SpatialHost extends Binder {
             }
         }
         if (profile != null) adapter.closeProfileProxy(BluetoothProfile.A2DP, profile);
+        if (headsetProfile != null) adapter.closeProfileProxy(BluetoothProfile.HEADSET, headsetProfile);
         profile = null;
+        headsetProfile = null;
         main.removeCallbacksAndMessages(null);
     }
 

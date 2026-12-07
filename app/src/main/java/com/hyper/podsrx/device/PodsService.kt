@@ -48,6 +48,7 @@ class PodsService: Service() {
         fun spatialRecenter(){instance?.spatial?.recenter()}
         fun spatialMode(mode:SpatialMode){instance?.spatial?.selectMode(mode)?:DeviceRepository.message(R.string.connect_earbuds_first)}
         fun earAutomationChanged(){instance?.earDetection?.preferenceChanged()}
+        fun smartRoutingTakeOver(reverse: Boolean = false){instance?.smartRouting?.takeOver(manual = true, reverse = reverse)}
         fun reconnect() {instance?.control?.reconnectNow()?:DeviceRepository.start()}
         fun setCallControl(flipped:Boolean) {
             val current=DeviceRepository.state.value.controls[0x24]?:return
@@ -68,6 +69,7 @@ class PodsService: Service() {
         override fun onLost(forReadback: Boolean) {
             conversation.disconnected()
             earDetection.disconnected()
+            smartRouting.disconnected()
             spatial.disconnected(forReadback = forReadback)
         }
         override fun onAccepted(command:ControlCommands.Command) {
@@ -116,6 +118,7 @@ class PodsService: Service() {
     private lateinit var spatial:SpatialAudio
     private lateinit var earDetection:EarDetectionController
     private lateinit var conversation:ConversationController
+    private lateinit var smartRouting:SmartRoutingController
     private lateinit var hubClient:HubClient
     private val systemReceiver=object:BroadcastReceiver() {
         override fun onReceive(context:Context,intent:Intent) {
@@ -156,6 +159,8 @@ class PodsService: Service() {
         control=ControlSession(this,scope,hubClient,controlListener)
         spatial=SpatialAudio(this,write={packet->control.write(packet)},restartControl={control.restartForReadback()},
             usesNativeControl={control.usesNativeSocket})
+        smartRouting=SmartRoutingController(this,scope,write={packet->control.write(packet)},
+            setAudioRoute={connect->spatial.setAudioRoute(connect)})
         spatial.start()
         registerReceiver(systemReceiver,IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply{
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED);addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
@@ -202,6 +207,7 @@ class PodsService: Service() {
             is Event.Control -> {
                 control.onControl(event,session)
                 if(event.id==0x28)conversation.configured()
+                smartRouting.onControl(event)
             }
             is Event.Equalizer -> control.onEqualizer(event)
             is Event.CardStatus -> {
@@ -229,6 +235,13 @@ class PodsService: Service() {
             is Event.AudioSource -> {
                 DeviceRepository.update{it.copy(conversation=it.conversation.copy(audioSource=event.state))}
                 DeviceRepository.log(strings(R.string.earbud_audio_source, event.state))
+                smartRouting.onAudioSource(event)
+            }
+            is Event.ConnectedDevices -> {
+                smartRouting.onConnectedDevices(event)
+            }
+            is Event.SmartRouting -> {
+                smartRouting.onSmartRouting(event)
             }
             is Event.Unknown -> {
                 if(seenOpcodes.add(event.opcode))DeviceRepository.log(strings(R.string.protocol_received, event.opcode.toString(16), event.length))
@@ -247,6 +260,7 @@ class PodsService: Service() {
         spatial.close()
         conversation.close()
         earDetection.close()
+        smartRouting.close()
         scope.cancel();control.close()
         popup.close();if(receiverRegistered)unregisterReceiver(systemReceiver)
         DeviceRepository.update{it.copy(running=false,connected=false,status=text(R.string.earbud_service_stopped),batteries=emptyMap(),controls=emptyMap(),equalizer=null,pending=emptySet(),adaptiveTarget=null,lidOpen=null,wearing=null,earDetectionStatus=text(R.string.earbud_service_stopped))}

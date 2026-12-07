@@ -6,6 +6,7 @@
 package com.hyper.podsrx.protocol
 
 data class Battery(val component: Int, val level: Int?, val charging: Boolean, val connected: Boolean)
+data class ConnectedPeer(val mac: String, val info1: Int, val info2: Int)
 sealed interface Event {
     data class Batteries(val values: List<Battery>) : Event
     data class Control(val id: Int, val value: List<Int>) : Event
@@ -18,8 +19,28 @@ sealed interface Event {
     data class CardStatus(val flags: List<Int>) : Event
     // Preserve firmware values. The controller decides which subtype/status is supported.
     data class Conversation(val subtype: Int, val status: Int) : Event
-    // Diagnostic source state only; the peer address stays out of events and logs.
-    data class AudioSource(val state: Int) : Event
+    // Keep the peer MAC out of data-class equality and toString() so logs never leak addresses.
+    data class AudioSource(val state: Int) : Event {
+        var mac: String = ""
+            private set
+
+        internal constructor(state: Int, mac: String) : this(state) {
+            this.mac = mac
+        }
+    }
+    data class ConnectedDevices(val devices: List<ConnectedPeer>) : Event {
+        override fun toString() = "ConnectedDevices(count=${devices.size})"
+    }
+    data class SmartRouting(
+        val senderMac: String,
+        val setOwnershipToFalse: Boolean,
+        val reverseBannerTapped: Boolean,
+        val showNearbyUi: Boolean,
+        val deviceHint: String?,
+    ) : Event {
+        override fun toString() =
+            "SmartRouting(setOwnershipToFalse=$setOwnershipToFalse, reverse=$reverseBannerTapped, nearbyUi=$showNearbyUi)"
+    }
     data class Motion(val orientation:Quaternion,val service:Int):Event
     data class MotionAcknowledgement(val service:Int,val error:Long=0):Event
     class Keys(val values: Map<Int, ByteArray>) : Event { override fun toString() = "Keys(redacted)" }
@@ -111,7 +132,9 @@ object Aacp {
                 else Event.Unknown(opcode, packet.size)
             }
             0x0e -> if (packet.u(5) == 0 && packet.size == 13 && packet.u(12) in 0..2)
-                Event.AudioSource(packet.u(12)) else null
+                Event.AudioSource(packet.u(12), formatMac(packet, 6, reversed = true)) else null
+            0x2e -> decodeConnectedDevices(packet)
+            0x11 -> decodeSmartRouting(packet)
             0x17 -> MotionCodec.decode(packet)?:MotionCodec.acknowledgement(packet)?:Event.Unknown(opcode,packet.size)
             else -> Event.Unknown(opcode, packet.size)
         }
@@ -124,6 +147,59 @@ object Aacp {
         // The known report has two payload bytes. Bound future/unknown variants
         // so a corrupt length cannot hold the shared control/motion stream open.
         return if (payloadLength in 1..64) 8 + payloadLength else -1
+    }
+
+    internal fun connectedDevicesFrameLength(packet: ByteArray): Int? {
+        if (packet.size < 9) return null
+        val count = packet.u(8)
+        return if (count in 0..8) 9 + count * 8 else -1
+    }
+
+    internal fun smartRoutingFrameLength(packet: ByteArray): Int? {
+        if (packet.size < 14) return null
+        val payloadLength = packet.u(12) or (packet.u(13) shl 8)
+        return if (payloadLength in 1..1024) 14 + payloadLength else -1
+    }
+
+    private fun decodeConnectedDevices(packet: ByteArray): Event.ConnectedDevices? {
+        val expected = connectedDevicesFrameLength(packet) ?: return null
+        if (expected < 0 || packet.size < expected) return null
+        val count = packet.u(8)
+        val devices = List(count) { i ->
+            val offset = 9 + i * 8
+            ConnectedPeer(
+                mac = formatMac(packet, offset, reversed = false),
+                info1 = packet.u(offset + 6),
+                info2 = packet.u(offset + 7),
+            )
+        }
+        return Event.ConnectedDevices(devices)
+    }
+
+    private fun decodeSmartRouting(packet: ByteArray): Event.SmartRouting? {
+        if (packet.size < 14) return null
+        val senderMac = formatMac(packet, 6, reversed = true)
+        val text = packet.copyOfRange(14, packet.size).toString(Charsets.ISO_8859_1)
+        val hint = when {
+            "iPad" in text -> "iPad"
+            "Mac" in text -> "Mac"
+            "iPhone" in text -> "iPhone"
+            "Linux" in text -> "Linux"
+            "Android" in text -> "Android"
+            else -> null
+        }
+        return Event.SmartRouting(
+            senderMac = senderMac,
+            setOwnershipToFalse = "SetOwnershipToFalse" in text,
+            reverseBannerTapped = "ReverseBannerTapped" in text,
+            showNearbyUi = "ShowNearbyUI" in text,
+            deviceHint = hint,
+        )
+    }
+
+    private fun formatMac(packet: ByteArray, offset: Int, reversed: Boolean): String {
+        val indices = if (reversed) (offset + 5 downTo offset) else (offset until offset + 6)
+        return indices.joinToString(":") { "%02X".format(packet.u(it)) }
     }
 }
 
@@ -141,7 +217,7 @@ class AacpReports {
                 // Identity keys are persistent session state. Keep them in the snapshot so a
                 // client attaching after AirCore's initial key exchange can still decrypt case
                 // status advertisements.
-                0x04, 0x06, 0x1d, 0x4e, 0x63 -> frame.u(4)
+                0x04, 0x06, 0x0e, 0x1d, 0x2e, 0x4e, 0x63 -> frame.u(4)
                 0x31 -> {
                     val types = (event as? Event.Keys)?.values?.keys?.fold(0) { mask, type ->
                         mask or (1 shl type)
@@ -186,6 +262,8 @@ class AacpFramer(private val acceptHandshake: Boolean = true) {
                 0x4e -> 14
                 0x4b -> Aacp.conversationFrameLength(pending) ?: break
                 0x0e -> 13
+                0x11 -> Aacp.smartRoutingFrameLength(pending) ?: break
+                0x2e -> Aacp.connectedDevicesFrameLength(pending) ?: break
                 0x17 -> MotionCodec.frameLength(pending)?:break
                 else -> (4..pending.size - 4).firstOrNull { pending.copyOfRange(it, it + 4).contentEquals(Aacp.header) } ?: pending.size
             }

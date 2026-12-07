@@ -37,3 +37,14 @@ Java_com_hyper_podsrx_hook_BluetoothAudioNative_setPose(JNIEnv*, jclass, jfloat 
                                                         jfloat z, jlong captured) {
     port::spatial().set_pose({x, y, z}, captured);
 }
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_hyper_podsrx_hook_BluetoothAudioNative_vendorSpoofInstalled(JNIEnv*, jclass) {
+    return port::vendor_spoof_installed();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_hyper_podsrx_hook_BluetoothAudioNative_setVendorSpoofEnabled(JNIEnv*, jclass,
+                                                                      jboolean enabled) {
+    port::set_vendor_spoof_enabled(enabled);
+}

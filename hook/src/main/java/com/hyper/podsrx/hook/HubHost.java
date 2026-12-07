@@ -131,7 +131,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         context.registerReceiver(host.capabilityReceiver, new IntentFilter(HubWire.CAPABILITIES), null, host.main, Context.RECEIVER_EXPORTED);
         hookProvider(module, context.getClassLoader());
         try {
-            host.nativeAacp = NativeAacpHost.install(module, context, host.address);
+            host.nativeAacp = NativeAacpHost.install(module, context, host.address, preferences);
             try { host.hookAirCoreRetry(module, context.getClassLoader()); }
             catch (Exception | LinkageError error) { DiagnosticLog.w(TAG, "AirCore retry hook unavailable", error); }
             try {

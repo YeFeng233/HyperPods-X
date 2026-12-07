@@ -1,6 +1,7 @@
 package com.hyper.podsrx.device
 
 import com.hyper.podsrx.R
+import com.hyper.podsrx.hook.BluetoothAudioWire
 import com.hyper.podsrx.i18n.text
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
@@ -40,6 +41,8 @@ object FrameworkBridge {
                 ?.putBoolean("battery_alerts", s.batteryAlerts)
                 ?.putBoolean("status_bar_battery", s.statusBarBattery)
                 ?.putBoolean("auto_connect", s.autoConnect)
+                ?.putBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, s.vendorSpoof)
+                ?.putBoolean("smart_routing", s.smartRouting)
                 ?.putBoolean("app_foreground", DeviceRepository.pagesVisible.value > 0)
                 ?.putLong("app_foreground_at", System.currentTimeMillis())
                 // Known from an advertisement before the first session reports the model.

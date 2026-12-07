@@ -283,6 +283,45 @@ bool target_process() {
     return strcmp(version, "37") == 0;
 }
 
+// Optional SDP Device Identification (DID) vendor ID spoofing (0x004C / Apple Inc., Bluetooth SIG)
+// to unlock AirPods multipoint / Smart Routing on Android. Only the first two uint16_t fields
+// (vendor, vendor_id_source) of tSDP_DI_RECORD are touched so trailing array sizes stay opaque.
+struct SdpDiRecordHeader {
+    uint16_t vendor;
+    uint16_t vendor_id_source;
+};
+using SetLocalDiRecord = uint8_t (*)(SdpDiRecordHeader*, uint32_t*);
+void* di_record_backup;
+std::atomic<bool> vendor_spoof_enabled{false};
+std::atomic<bool> vendor_spoof_hooked{false};
+
+uint8_t observe_set_local_di_record(SdpDiRecordHeader* record, uint32_t* handle) {
+    auto original = reinterpret_cast<SetLocalDiRecord>(di_record_backup);
+    if (!original) return 1;  // BTA_FAILURE
+    if (record && vendor_spoof_enabled.load(std::memory_order_acquire)) {
+        const uint16_t original_vendor = record->vendor;
+        record->vendor = 0x004C;            // Apple Inc.
+        record->vendor_id_source = 0x0001;  // Bluetooth SIG
+        info("vendor_di_spoofed", static_cast<int>(original_vendor), 0x004C);
+    }
+    return original(record, handle);
+}
+
+void install_vendor_spoof(uintptr_t base) {
+    void* target = resolve_symbol_containing(kImage, base, "BTA_DmSetLocalDiRecord");
+    if (!target) {
+        info("vendor_di_unavailable", 0, 0);
+        return;
+    }
+    if (hook(target, reinterpret_cast<void*>(&observe_set_local_di_record), &di_record_backup) != 0 ||
+        !di_record_backup) {
+        info("vendor_di_hook_failed", 0, 0);
+        return;
+    }
+    vendor_spoof_hooked.store(true, std::memory_order_release);
+    info("vendor_di_installed", 1, vendor_spoof_enabled.load(std::memory_order_acquire) ? 1 : 0);
+}
+
 // Optional: without these symbols the codecs still work, only a rate change needs a reconnect.
 void install_session_restart(uintptr_t base) {
     void* setup_target = nullptr;
@@ -338,6 +377,7 @@ void install() {
     dl_iterate_phdr(find_image, &image);
     if (!image.found) return;
     attempted = true;
+    install_vendor_spoof(image.base);
     if (!image.supported_abi) {
         info("unsupported_bluetooth_abi", 0, 0);
         return;
@@ -445,6 +485,15 @@ void info(const char* event, int a, int b) {
 }
 
 bool installed() { return installed_hooks.load(std::memory_order_acquire); }
+
+bool vendor_spoof_installed() { return vendor_spoof_hooked.load(std::memory_order_acquire); }
+
+void set_vendor_spoof_enabled(bool enabled) {
+    bool previous = vendor_spoof_enabled.exchange(enabled, std::memory_order_acq_rel);
+    if (previous != enabled) {
+        info("vendor_di_toggle", enabled ? 1 : 0, vendor_spoof_hooked.load(std::memory_order_acquire) ? 1 : 0);
+    }
+}
 
 bool selection_allowed() { return peer_allows_eld; }
 

@@ -263,7 +263,11 @@ public final class HyperPodsModule extends XposedModule {
     private void installAudioHost(ClassLoader loader) {
         try {
             BluetoothAudioNative.load();
+            SharedPreferences config = getRemotePreferences("device_state");
+            BluetoothAudioNative.setVendorSpoofEnabled(
+                config.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false));
             BluetoothAudioCodecTypes.installSoftwareFormat(this);
+            installXaplWorkaround(loader, config);
             Class<?> a2dp = Class.forName("com.android.bluetooth.a2dp.A2dpService", false, loader);
             Method codec = a2dp.getDeclaredMethod("codecConfigUpdated",
                 BluetoothDevice.class, android.bluetooth.BluetoothCodecStatus.class, boolean.class);
@@ -277,6 +281,65 @@ public final class HyperPodsModule extends XposedModule {
             main.post(this::startAudioHost);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             installationFailure("Bluetooth audio", error);
+        }
+    }
+
+    /**
+     * AirPods Pro 3 firmware 9A348+ sends AT+IPHONEACCEV without a trailing CR when the AG advertises
+     * battery-report support via "+XAPL=iPhone,2", causing AOSP's bta_ag_at parser to stall until
+     * the headset drops RFCOMM 10 s later. Rewrite the response to "+XAPL=iPhone,0" for the bound
+     * headset so battery stays on AACP while HFP stays alive.
+     */
+    private void installXaplWorkaround(ClassLoader loader, SharedPreferences config) {
+        try {
+            Class<?> hfpNative = Class.forName("com.android.bluetooth.hfp.HeadsetNativeInterface", false, loader);
+            int hooked = 0;
+            for (Method method : hfpNative.getDeclaredMethods()) {
+                if (!"atResponseString".equals(method.getName())) continue;
+                Class<?>[] params = method.getParameterTypes();
+                int stringIdx = -1;
+                int deviceIdx = -1;
+                for (int i = 0; i < params.length; i++) {
+                    if (params[i] == String.class) stringIdx = i;
+                    else if (params[i] == BluetoothDevice.class) deviceIdx = i;
+                }
+                if (stringIdx < 0) continue;
+                final int sIdx = stringIdx;
+                final int dIdx = deviceIdx;
+                final int argCount = params.length;
+                hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object raw = chain.getArg(sIdx);
+                    if (raw instanceof String response
+                            && response.startsWith("+XAPL=iPhone,")
+                            && !"+XAPL=iPhone,0".equals(response)) {
+                        String bound = config.getString("address", "");
+                        boolean matches = bound.isEmpty();
+                        if (!matches && dIdx >= 0) {
+                            Object dev = chain.getArg(dIdx);
+                            if (dev instanceof BluetoothDevice device) {
+                                matches = bound.equalsIgnoreCase(device.getAddress());
+                            }
+                        } else if (!matches) {
+                            matches = true;
+                        }
+                        if (matches) {
+                            Object[] next = new Object[argCount];
+                            for (int i = 0; i < argCount; i++) {
+                                next[i] = i == sIdx ? "+XAPL=iPhone,0" : chain.getArg(i);
+                            }
+                            moduleLog(Log.INFO, "HyperPods-Audio",
+                                "Rewrote HFP +XAPL response to disable IPHONEACCEV", null);
+                            return chain.proceed(next);
+                        }
+                    }
+                    return chain.proceed();
+                });
+                hooked++;
+            }
+            moduleLog(Log.INFO, "HyperPods-Audio",
+                "Installed HFP +XAPL workaround hooks=" + hooked, null);
+        } catch (Throwable error) {
+            moduleLog(Log.WARN, "HyperPods-Audio", "HFP +XAPL workaround unavailable", error);
         }
     }
 

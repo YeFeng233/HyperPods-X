@@ -1,0 +1,146 @@
+package com.hyper.podsrx.protocol
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SmartRoutingTest {
+    private val selfMac = "AA:BB:CC:DD:EE:FF"
+    private val peerMac = "11:22:33:44:55:66"
+
+    @Test
+    fun decodesAudioSourceWithReversedMac() {
+        val packet = Aacp.header + byteArrayOf(
+            0x0E, 0x00,
+            0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
+            0x02,
+        )
+        val frames = AacpFramer().feed(packet)
+        assertEquals(1, frames.size)
+        val event = Aacp.decode(frames[0]) as? Event.AudioSource
+        assertNotNull(event)
+        assertEquals(2, event!!.state)
+        assertEquals(peerMac, event.mac)
+        assertFalse(event.toString().contains(peerMac))
+    }
+
+    @Test
+    fun decodesConnectedDevicesFrame() {
+        val packet = Aacp.header + byteArrayOf(
+            0x2E, 0x00, 0x00, 0x00, 0x02,
+            0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0xDD.toByte(), 0xEE.toByte(), 0xFF.toByte(), 0x01, 0x02,
+            0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x03, 0x04,
+        )
+        val frames = AacpFramer().feed(packet)
+        assertEquals(1, frames.size)
+        val event = Aacp.decode(frames[0]) as? Event.ConnectedDevices
+        assertNotNull(event)
+        assertEquals(2, event!!.devices.size)
+        assertEquals(selfMac, event.devices[0].mac)
+        assertEquals(peerMac, event.devices[1].mac)
+        assertEquals(3, event.devices[1].info1)
+        assertEquals(4, event.devices[1].info2)
+    }
+
+    @Test
+    fun decodesSmartRoutingResponseAndExtractsFlags() {
+        val payload = "btNameMacBook\u0000audioRoutingSetOwnershipToFalse\u0001ReverseBannerTapped".toByteArray(Charsets.ISO_8859_1)
+        val packet = Aacp.header + byteArrayOf(
+            0x11, 0x00,
+            0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
+            (payload.size and 0xFF).toByte(),
+            ((payload.size ushr 8) and 0xFF).toByte(),
+        ) + payload
+        val frames = AacpFramer().feed(packet)
+        assertEquals(1, frames.size)
+        val event = Aacp.decode(frames[0]) as? Event.SmartRouting
+        assertNotNull(event)
+        assertEquals(peerMac, event!!.senderMac)
+        assertTrue(event.setOwnershipToFalse)
+        assertTrue(event.reverseBannerTapped)
+        assertEquals("Mac", event.deviceHint)
+    }
+
+    @Test
+    fun smartRoutingCodecWritesExactPayloadLengthAndReversedTargetMac() {
+        val packets = listOf(
+            SmartRoutingCodec.addTiPiDevice(selfMac, peerMac),
+            SmartRoutingCodec.mediaInfoNewDevice(selfMac, peerMac),
+            SmartRoutingCodec.mediaInfo(selfMac, peerMac, streaming = true),
+            SmartRoutingCodec.showNearbyUi(peerMac),
+            SmartRoutingCodec.hijackRequest(peerMac),
+            SmartRoutingCodec.hijackReversed(peerMac),
+        )
+        for (packet in packets) {
+            assertTrue(Aacp.hasDataHeader(packet))
+            assertEquals(0x10, packet.u(4))
+            assertEquals(0x00, packet.u(5))
+            // Reversed peer MAC 66:55:44:33:22:11
+            assertEquals(0x66, packet.u(6))
+            assertEquals(0x11, packet.u(11))
+            val declaredLen = packet.u(12) or (packet.u(13) shl 8)
+            assertEquals(packet.size - 14, declaredLen)
+        }
+    }
+
+    @Test
+    fun policyRegistersNewPeerYieldsOnHijackAndReclaimsOnTakeOver() {
+        val policy = SmartRoutingPolicy()
+
+        // 1. Peer joins -> emits mediaInfoNewDevice + addTiPiDevice
+        val joinActions = policy.onConnectedDevices(
+            selfMac,
+            Event.ConnectedDevices(
+                listOf(
+                    ConnectedPeer(selfMac, 0, 0),
+                    ConnectedPeer(peerMac, 1, 0),
+                )
+            ),
+        )
+        assertEquals(1, joinActions.size)
+        val sendJoin = joinActions[0] as SmartRoutingAction.Send
+        assertEquals(2, sendJoin.packets.size)
+
+        // Duplicate report does not re-send registration
+        assertTrue(
+            policy.onConnectedDevices(
+                selfMac,
+                Event.ConnectedDevices(
+                    listOf(
+                        ConnectedPeer(selfMac, 0, 0),
+                        ConnectedPeer(peerMac, 1, 0),
+                    )
+                ),
+            ).isEmpty()
+        )
+
+        // 2. Peer hijacks with ReverseBannerTapped -> yields and blocks automatic reclaim
+        val hijackActions = policy.onSmartRouting(
+            Event.SmartRouting(
+                senderMac = peerMac,
+                setOwnershipToFalse = true,
+                reverseBannerTapped = true,
+                showNearbyUi = false,
+                deviceHint = "iPad",
+            )
+        )
+        assertTrue(hijackActions.any { it is SmartRoutingAction.DisconnectAudio })
+        assertTrue(hijackActions.any { it is SmartRoutingAction.PauseLocalMedia })
+        val yielded = hijackActions.filterIsInstance<SmartRoutingAction.YieldedToPeer>().single()
+        assertEquals("iPad", yielded.peerHint)
+        assertTrue(yielded.reversed)
+
+        // Automatic takeover blocked after reverse
+        assertTrue(policy.requestTakeOver(selfMac, manual = false).isEmpty())
+
+        // Manual takeover succeeds and sends ownership + mediaInfo + showNearbyUi + hijackRequest
+        val reclaim = policy.requestTakeOver(selfMac, manual = true)
+        val reclaimSend = reclaim.filterIsInstance<SmartRoutingAction.Send>().single()
+        assertEquals(4, reclaimSend.packets.size)
+        assertTrue(reclaim.any { it is SmartRoutingAction.ConnectAudio })
+        assertTrue(reclaim.any { it is SmartRoutingAction.ClaimedAudio })
+        assertEquals(true, policy.snapshot(selfMac).ownsConnection)
+    }
+}

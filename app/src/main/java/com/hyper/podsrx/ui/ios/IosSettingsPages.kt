@@ -469,6 +469,29 @@ private fun LazyListScope.ConnectionSettings(state: PodsState, onConnect: () -> 
             RowItem(if (state.running) strings(R.string.reconnect) else strings(R.string.connect_earbuds)) { if (state.running) PodsService.reconnect() else onConnect() }
         }
     }
+    item("multipoint") {
+        Section(strings(R.string.multipoint_section_title)) {
+            ToggleRow(
+                strings(R.string.vendor_spoof_title),
+                strings(R.string.vendor_spoof_description),
+                state.vendorSpoof,
+                onChange = DeviceRepository::setVendorSpoof,
+            )
+            ToggleRow(
+                strings(R.string.smart_routing_title),
+                strings(R.string.smart_routing_description),
+                state.smartRouting,
+                enabled = state.vendorSpoof,
+                onChange = DeviceRepository::setSmartRouting,
+            )
+            if (state.connected && state.vendorSpoof && state.smartRouting) {
+                RowItem(strings(R.string.smart_routing_take_over)) {
+                    PodsService.smartRoutingTakeOver(reverse = state.smartRoutingState.blockedByReverse)
+                }
+            }
+        }
+    }
+    item("multipointHelp") { SettingsFootnote(strings(R.string.smart_routing_footnote)) }
     val candidates = if (state.address.isEmpty()) DeviceRepository.candidates() else emptyList()
     if (candidates.size > 1) item("candidates") {
         Section(strings(R.string.choose_airpods)) {

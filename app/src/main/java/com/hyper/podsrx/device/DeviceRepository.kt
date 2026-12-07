@@ -25,6 +25,7 @@ import com.hyper.podsrx.protocol.Battery
 import com.hyper.podsrx.protocol.BatteryLedger
 import com.hyper.podsrx.protocol.Event
 import com.hyper.podsrx.protocol.Reading
+import com.hyper.podsrx.protocol.SmartRoutingSnapshot
 import com.hyper.podsrx.protocol.content
 import java.io.File
 import java.util.concurrent.Executors
@@ -67,6 +68,11 @@ data class PodsState(
     ,val hostCapabilities:Map<String,Map<String,String>> = emptyMap()
     ,val externalBridgeEnabled: Boolean = false
     ,val statusBarBattery: Boolean = true
+    ,val vendorSpoof: Boolean = false
+    ,val smartRouting: Boolean = false
+    ,val vendorSpoofInstalled: Boolean = false
+    ,val localBluetoothMac: String = ""
+    ,val smartRoutingState: SmartRoutingSnapshot = SmartRoutingSnapshot()
 ) {
     val displayName:String get()=localName.ifBlank{name}
     val headset:HeadsetModels.Model get()=HeadsetModels.of(model,product)
@@ -107,7 +113,9 @@ object DeviceRepository {
         update { it.copy(address = p.getString("address", "")!!, name = p.getString("name", "AirPods")!!,
             popupEnabled = p.getBoolean("popup",true), earAutomation = p.getBoolean("earAutomation",false),connectionPopup=p.getBoolean("connectionPopup",true),autoConnect=p.getBoolean("autoConnect",true),nativePopup=p.getBoolean("nativePopup",true),batteryAlerts=p.getBoolean("batteryAlerts",true),product=p.getInt("product",-1),
             externalBridgeEnabled = p.getBoolean(EXTERNAL_BRIDGE_ENABLED, false),
-            statusBarBattery = p.getBoolean("statusBarBattery", true)) }
+            statusBarBattery = p.getBoolean("statusBarBattery", true),
+            vendorSpoof = p.getBoolean("vendorSpoof", false),
+            smartRouting = p.getBoolean("smartRouting", false)) }
         // The case advertises its status even with the lid closed, so readings are never restored from disk.
         app.deleteSharedPreferences("battery_history")
     }
@@ -165,7 +173,9 @@ object DeviceRepository {
         if (state.value.running) stop()
         app.getSharedPreferences("app",Context.MODE_PRIVATE).edit().putString("address",device.address).putString("name",device.name ?: "AirPods").remove("product").apply()
         update { PodsState(name=device.name ?: "AirPods", address=device.address,framework=it.framework,frameworkApi=it.frameworkApi,popupEnabled=it.popupEnabled,earAutomation=it.earAutomation,connectionPopup=it.connectionPopup,autoConnect=it.autoConnect,nativePopup=it.nativePopup,batteryAlerts=it.batteryAlerts,
-            externalBridgeEnabled = it.externalBridgeEnabled, statusBarBattery = it.statusBarBattery) }
+            externalBridgeEnabled = it.externalBridgeEnabled, statusBarBattery = it.statusBarBattery,
+            vendorSpoof = it.vendorSpoof, smartRouting = it.smartRouting,
+            vendorSpoofInstalled = it.vendorSpoofInstalled, localBluetoothMac = it.localBluetoothMac) }
         refreshLocalName()
         FrameworkBridge.publish()
         start()
@@ -200,6 +210,16 @@ object DeviceRepository {
         app.getSharedPreferences("app", Context.MODE_PRIVATE).edit().putBoolean("statusBarBattery", enabled).apply()
         update { it.copy(statusBarBattery = enabled) }
         FrameworkBridge.publish()
+    }
+    fun setVendorSpoof(enabled: Boolean) {
+        app.getSharedPreferences("app", Context.MODE_PRIVATE).edit().putBoolean("vendorSpoof", enabled).apply()
+        update { it.copy(vendorSpoof = enabled) }
+        FrameworkBridge.publish()
+        message(R.string.vendor_spoof_restart_bluetooth_hint)
+    }
+    fun setSmartRouting(enabled: Boolean) {
+        app.getSharedPreferences("app", Context.MODE_PRIVATE).edit().putBoolean("smartRouting", enabled).apply()
+        update { it.copy(smartRouting = enabled) }
     }
     // The provider may receive its first call before Application.onCreate has loaded PodsState.
     internal fun externalBridgeEnabled(context: Context): Boolean =

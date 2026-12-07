@@ -349,6 +349,32 @@ private fun LazyListScope.connectionSettings(state: PodsState, onConnect: () -> 
             }
         }
     }
+    val multipointKeys = buildList {
+        add("vendorSpoof")
+        add("smartRouting")
+        if (state.connected && state.vendorSpoof && state.smartRouting) add("takeOver")
+    }
+    miuixGroupedItems("multipoint", multipointKeys, title = "多设备无缝切换") { key ->
+        when (key) {
+            "vendorSpoof" -> ToggleRow(
+                "Apple VendorID 伪装 (0x004C)",
+                "将本机蓝牙 SDP Vendor ID 伪装为 Apple Inc.，需开关蓝牙生效。",
+                state.vendorSpoof,
+                onChange = DeviceRepository::setVendorSpoof,
+            )
+            "smartRouting" -> ToggleRow(
+                "无缝切换 (Smart Routing)",
+                "与其他 Apple 设备协同让出或接管 AirPods 音频。",
+                state.smartRouting,
+                enabled = state.vendorSpoof,
+                onChange = DeviceRepository::setSmartRouting,
+            )
+            "takeOver" -> RowItem("切换音频到此设备") {
+                PodsService.smartRoutingTakeOver(reverse = state.smartRoutingState.blockedByReverse)
+            }
+        }
+    }
+    miuixFootnote("multipointHelp", "开启 VendorID 伪装后需关闭并重新打开蓝牙生效。全局修改 Vendor ID 可能影响部分小米蓝牙配件的识别。")
     val candidates = if (state.address.isEmpty()) DeviceRepository.candidates() else emptyList()
     if (candidates.size > 1) miuixGroupedItems("candidates", candidates, title = "选择 AirPods", itemKey = { it.address }) { device ->
         val name = try { device.name } catch (_: SecurityException) { null }

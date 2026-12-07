@@ -13,6 +13,10 @@ void info(const char* event, int a, int b);
 
 bool installed();
 
+// Optional SDP DID vendor ID spoofing (0x004C / Apple Inc.) for AirPods multipoint / Smart Routing.
+bool vendor_spoof_installed();
+void set_vendor_spoof_enabled(bool enabled);
+
 // The stack selects AAC-ELD only for the address supplied by the Bluetooth host.
 bool selection_allowed();
 void set_target(uint64_t address);
