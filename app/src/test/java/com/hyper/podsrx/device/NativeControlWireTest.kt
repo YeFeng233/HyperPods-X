@@ -43,8 +43,8 @@ class NativeControlWireTest {
         assertFalse(matches(connected = false, now = 2000))
     }
 
-    @Test fun reconnectPresentationRequiresAnActiveAudioRouteAndBoundedLease() {
-        assertFalse(presentation(route = false))
+    @Test fun reconnectPresentationKeepsBoundedLeaseEvenOnStealthLink() {
+        assertTrue(presentation(route = false))
         assertTrue(presentation(now = 5999))
         assertFalse(presentation(now = 6000))
         assertFalse(presentation(until = 0))
@@ -81,5 +81,12 @@ class NativeControlWireTest {
         assertFalse(NativeControlWire.isSettingsTarget(null, bound, true))
         assertFalse(NativeControlWire.isSettingsTarget(bound, "", true))
         assertFalse(NativeControlWire.isSettingsTarget(bound, null, true))
+    }
+
+    @Test fun smartRoutingStandbyAllowsPanelWakeControlsOnlyWhenAwakeAndDisconnected() {
+        assertTrue(NativeControlWire.isSmartRoutingStandbyTarget(bound.lowercase(), bound, true, false, true))
+        assertFalse(NativeControlWire.isSmartRoutingStandbyTarget(bound, bound, true, true, true))
+        assertFalse(NativeControlWire.isSmartRoutingStandbyTarget(bound, bound, true, false, false))
+        assertFalse(NativeControlWire.isSmartRoutingStandbyTarget("AA:BB:CC:DD:EE:02", bound, true, false, true))
     }
 }

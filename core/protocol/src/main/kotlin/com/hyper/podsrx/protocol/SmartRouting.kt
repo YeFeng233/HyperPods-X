@@ -315,6 +315,7 @@ class SmartRoutingPolicy {
         val normalizedSelf = selfMac.uppercase()
         if (!SmartRoutingCodec.isValidMac(normalizedSelf)) return emptyList()
         if (blockedByReverse && !manual && !reverse) return emptyList()
+        if (!manual && !reverse && isRemoteCallActive(normalizedSelf)) return emptyList()
 
         val remoteActive = isRemoteSourceActive(normalizedSelf)
         val needsTakeOver = reverse || manual || !localAudioConnected || ownsConnection != true || remoteActive || yieldedToPeer
@@ -344,9 +345,18 @@ class SmartRoutingPolicy {
         )
     }
 
+    fun isRemoteCallActive(selfMac: String): Boolean =
+        isRemoteSourceActive(selfMac) && audioSourceState == AUDIO_SOURCE_CALL
+
     private fun isRemoteSourceActive(selfMac: String): Boolean =
-        audioSourceState != 0 && audioSourceMac.isNotEmpty() &&
+        audioSourceState != AUDIO_SOURCE_NONE && audioSourceMac.isNotEmpty() &&
             selfMac.isNotEmpty() && !audioSourceMac.equals(selfMac, ignoreCase = true)
+
+    companion object {
+        const val AUDIO_SOURCE_NONE = 0
+        const val AUDIO_SOURCE_CALL = 1
+        const val AUDIO_SOURCE_MEDIA = 2
+    }
 
     private fun peerHint(preferredMac: String = ""): String? =
         knownPeers[preferredMac]?.takeIf { it.isNotBlank() }

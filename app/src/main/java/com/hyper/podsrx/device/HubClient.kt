@@ -53,6 +53,7 @@ class HubClient(
     private val onLid:(event:Int,popup:Int)->Unit,
     private val onAudioActivity:(musicActive:Boolean,enteringCall:Boolean)->Unit={ _, _ -> },
     private val onSmartRoutingReverse:()->Unit={},
+    private val onWakeRequest:(takeOver:Boolean, command:String?, value:Int)->Unit={ _, _, _ -> },
 ) : ControlSession.Host {
     private val strings = context.stringResolver()
     private val context=context.applicationContext
@@ -101,6 +102,11 @@ class HubClient(
                         payload.getBoolean("enteringCall", false),
                     )
                     HubWire.ON_SMART_ROUTING_REVERSE -> onSmartRoutingReverse()
+                    HubWire.ON_WAKE_REQUEST -> onWakeRequest(
+                        payload.getBoolean(HubWire.EXTRA_WAKE_TAKEOVER, false),
+                        payload.getString(HubWire.EXTRA_COMMAND),
+                        payload.getInt(HubWire.EXTRA_CONTROL_VALUE, 0),
+                    )
                 }
             }
             return true
@@ -129,13 +135,25 @@ class HubClient(
         current?.packets?.cancel()
     }
 
-    override fun canOpenDirect(address: String): Boolean {
+    override fun canOpenDirect(address: String, allowOnDemand: Boolean): Boolean {
         val binder = hub ?: return false
         if (aacp.value != null) return false
         val (status, result) = runCatching {
-            transact(binder, HubWire.AACP_ROUTE, Bundle().apply { putString("address", address) })
+            transact(
+                binder,
+                HubWire.AACP_ROUTE,
+                Bundle().apply {
+                    putString("address", address)
+                    putBoolean(HubWire.EXTRA_ON_DEMAND, allowOnDemand)
+                },
+            )
         }.getOrNull() ?: return false
         return status == HubWire.OK && result.getInt("route") == HubWire.AACP_DIRECT && hub === binder && aacp.value == null
+    }
+
+    override suspend fun retireStandby(): Boolean = withContext(dispatcher) {
+        val binder = hub ?: return@withContext false
+        runCatching { transact(binder, HubWire.RETIRE_STANDBY, Bundle()).first == HubWire.OK }.getOrDefault(false)
     }
 
     override fun writeAacp(link: NativeAacp, packet: ByteArray): Boolean {
@@ -392,14 +410,17 @@ class HubClient(
         /** Everything [control] reads, so an unrelated state change pushes nothing. */
         private fun controlKey(s:PodsState,batteries:List<Battery>):List<Any?> = listOf(
             s.address,s.connected,s.model,s.name,s.firmware,batteries,
-            HubBundles.Control.PANEL_CONTROLS.map{s.controls[it]},0x0d in s.pending,s.controlRefreshUntil,
+            HubBundles.Control.PANEL_CONTROLS.map{s.controls[it] ?: if (s.canWakeControl) s.cachedControls[it] else null},
+            0x0d in s.pending,s.controlRefreshUntil,
             s.spatial.route,s.spatial.mode,s.spatial.available,s.spatial.nativeModePending,s.spatial.calibrated,
-            s.wearing?.inEarCount)
+            s.wearing?.inEarCount,s.canWakeControl)
 
         /** The same panel shape FrameworkBridge writes to the panel_* preferences. */
         fun control(s:PodsState,batteries:List<Battery>):HubBundles.Control = HubBundles.Control(
             s.connected,s.model,s.name,s.firmware,batteries,
-            HubBundles.Control.PANEL_CONTROLS.asList().mapNotNull{id->s.controls[id]?.let{values->id to values.toIntArray()}}.toMap(),
+            HubBundles.Control.PANEL_CONTROLS.asList().mapNotNull{id->
+                (s.controls[id] ?: if (s.canWakeControl) s.cachedControls[id] else null)?.let{values->id to values.toIntArray()}
+            }.toMap(),
             0x0d in s.pending,s.controlRefreshUntil,s.spatial.route,
             when (s.spatial.mode) {
                 SpatialMode.OFF -> SpatialWire.MODE_OFF

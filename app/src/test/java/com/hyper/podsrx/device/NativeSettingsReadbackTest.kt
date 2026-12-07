@@ -47,7 +47,8 @@ class NativeSettingsReadbackTest {
     private val restarts = Channel<HubClient.NativeAacp>(Channel.UNLIMITED)
     private val host = object : ControlSession.Host {
         override val nativeAacp = MutableStateFlow<HubClient.NativeAacp?>(link)
-        override fun canOpenDirect(address: String) = error("Unexpected direct socket")
+        override fun canOpenDirect(address: String, allowOnDemand: Boolean): Boolean =
+            error("Unexpected direct socket")
         override fun restartNativeAacp(link: HubClient.NativeAacp) =
             link === nativeAacp.value && restarts.trySend(link).isSuccess
         override suspend fun prepareNativeHandoff() = error("Already on the native socket")

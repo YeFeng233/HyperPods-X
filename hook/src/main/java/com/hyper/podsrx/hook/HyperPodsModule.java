@@ -368,36 +368,75 @@ public final class HyperPodsModule extends XposedModule {
     }
 
     private void installYieldIncomingGuard(ClassLoader loader) {
-        String[] serviceClasses = {
-            "com.android.bluetooth.a2dp.A2dpService",
-            "com.android.bluetooth.hfp.HeadsetService",
-        };
-        int hooked = 0;
-        for (String className : serviceClasses) {
-            try {
-                Class<?> serviceClass = Class.forName(className, false, loader);
-                for (Method method : serviceClass.getDeclaredMethods()) {
-                    if (!"okToConnect".equals(method.getName())) continue;
-                    Class<?>[] params = method.getParameterTypes();
-                    if (params.length < 2 || params[0] != BluetoothDevice.class || params[1] != boolean.class) continue;
-                    hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                        Object rawDevice = chain.getArg(0);
-                        Object rawOutgoing = chain.getArg(1);
-                        if (rawDevice instanceof BluetoothDevice device && audioHost != null) {
-                            boolean outgoing = Boolean.TRUE.equals(rawOutgoing);
-                            if (audioHost.shouldBlockIncomingAudioProfile(device, outgoing)) {
-                                return false;
-                            }
-                        }
-                        return chain.proceed();
-                    });
-                    hooked++;
-                }
-            } catch (Throwable error) {
-                moduleLog(Log.WARN, "HyperPods-Audio", "Incoming profile guard unavailable for " + className, error);
-            }
+        int a2dpHooks = 0;
+        int hfpHooks = 0;
+        try {
+            Class<?> a2dp = Class.forName("com.android.bluetooth.a2dp.A2dpService", false, loader);
+            a2dpHooks += hookAdmissionGuard(a2dp, "okToConnect");
+            a2dpHooks += hookConnectGuard(a2dp, "connect");
+        } catch (Throwable error) {
+            moduleLog(Log.WARN, "HyperPods-Audio", "A2DP profile guard unavailable", error);
         }
-        moduleLog(Log.INFO, "HyperPods-Audio", "Installed Smart Routing incoming profile guard hooks=" + hooked, null);
+        try {
+            Class<?> hfp = Class.forName("com.android.bluetooth.hfp.HeadsetService", false, loader);
+            // Android 16 / HyperOS HeadsetService names the admission check okToAcceptConnection; keep okToConnect as fallback.
+            hfpHooks += hookAdmissionGuard(hfp, "okToAcceptConnection");
+            if (hfpHooks == 0) hfpHooks += hookAdmissionGuard(hfp, "okToConnect");
+            hfpHooks += hookConnectGuard(hfp, "connect");
+        } catch (Throwable error) {
+            moduleLog(Log.WARN, "HyperPods-Audio", "HFP profile guard unavailable", error);
+        }
+        int total = a2dpHooks + hfpHooks;
+        if (a2dpHooks > 0 && hfpHooks > 0) {
+            installed("Smart Routing profile guard (A2DP=" + a2dpHooks + ", HFP=" + hfpHooks + ")");
+        } else {
+            Compatibility.failed("Smart Routing profile guard",
+                new IllegalStateException("Missing guard hooks a2dp=" + a2dpHooks + " hfp=" + hfpHooks));
+        }
+        moduleLog(Log.INFO, "HyperPods-Audio",
+            "Installed Smart Routing profile guard hooks total=" + total + " a2dp=" + a2dpHooks + " hfp=" + hfpHooks, null);
+    }
+
+    private int hookAdmissionGuard(Class<?> serviceClass, String methodName) {
+        int hooked = 0;
+        for (Method method : serviceClass.getDeclaredMethods()) {
+            if (!methodName.equals(method.getName())) continue;
+            Class<?>[] params = method.getParameterTypes();
+            if (params.length < 2 || params[0] != BluetoothDevice.class || params[1] != boolean.class) continue;
+            hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object rawDevice = chain.getArg(0);
+                Object rawOutgoing = chain.getArg(1);
+                if (rawDevice instanceof BluetoothDevice device && audioHost != null) {
+                    boolean outgoing = Boolean.TRUE.equals(rawOutgoing);
+                    if (audioHost.shouldBlockIncomingAudioProfile(device, outgoing)) {
+                        return false;
+                    }
+                }
+                return chain.proceed();
+            });
+            hooked++;
+        }
+        return hooked;
+    }
+
+    private int hookConnectGuard(Class<?> serviceClass, String methodName) {
+        int hooked = 0;
+        for (Method method : serviceClass.getDeclaredMethods()) {
+            if (!methodName.equals(method.getName())) continue;
+            Class<?>[] params = method.getParameterTypes();
+            if (params.length != 1 || params[0] != BluetoothDevice.class) continue;
+            hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object rawDevice = chain.getArg(0);
+                if (rawDevice instanceof BluetoothDevice device && audioHost != null) {
+                    if (audioHost.shouldBlockExplicitProfileConnect(device)) {
+                        return false;
+                    }
+                }
+                return chain.proceed();
+            });
+            hooked++;
+        }
+        return hooked;
     }
 
     private void startAudioHost() {
@@ -416,6 +455,8 @@ public final class HyperPodsModule extends XposedModule {
             audioHost = SpatialHost.install(app, getRemotePreferences("device_state"));
             DiagnosticLog.install(app);
             installed("Bluetooth audio");
+            if (BluetoothAudioNative.vendorSpoofInstalled()) installed("VendorID spoof");
+            else Compatibility.failed("VendorID spoof", new IllegalStateException("Hook unavailable"));
         } catch (ReflectiveOperationException | PackageManager.NameNotFoundException | RuntimeException | LinkageError error) {
             installationFailure("Bluetooth audio", error);
         }

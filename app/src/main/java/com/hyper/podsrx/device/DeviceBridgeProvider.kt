@@ -48,6 +48,12 @@ class DeviceBridgeProvider : ContentProvider() {
 
     private fun setNoiseMode(mode: Int): Bundle {
         val state = DeviceRepository.state.value
+        val canStealthWake = !state.connected && state.running && state.vendorSpoof &&
+            state.smartRouting && state.address.isNotBlank() && mode in Wire.OFF..Wire.ADAPTIVE
+        if (canStealthWake) {
+            PodsService.enqueueBridgeNoiseMode(state, mode)
+            return Wire.result(Wire.QUEUED)
+        }
         val status = BridgeNoiseState(state).requestStatus(mode) ?: when (val admission = PodsService.enqueueBridgeNoiseMode(state, mode)) {
             is ControlCommands.Admission.Accepted -> Wire.QUEUED
             ControlCommands.Admission.Unchanged -> Wire.BUSY

@@ -287,4 +287,14 @@ class SmartRoutingTest {
         assertEquals(SmartRoutingBannerEffect.Dismiss, banner.onReclaimedOrDisconnected())
         assertEquals(SmartRoutingBannerEffect.None, banner.onReclaimedOrDisconnected())
     }
+
+    @Test
+    fun autoTakeOverSkipsActiveRemoteCallWhileManualTakeOverStillAllowed() {
+        val policy = SmartRoutingPolicy()
+        assertTrue(policy.onControl(Event.Control(SmartRoutingCodec.OWNS_CONNECTION_ID, listOf(0))).isEmpty())
+        assertTrue(policy.onAudioSource(selfMac, Event.AudioSource(SmartRoutingPolicy.AUDIO_SOURCE_CALL, peerMac), localAudioConnected = false).isEmpty())
+        assertTrue(policy.requestTakeOver(selfMac, manual = false, localAudioConnected = false).isEmpty())
+        val manualActions = policy.requestTakeOver(selfMac, manual = true, localAudioConnected = false)
+        assertTrue(manualActions.any { it is SmartRoutingAction.ConnectAudio })
+    }
 }

@@ -71,7 +71,21 @@ final class NativeControlHost {
             catch (RuntimeException malformed) { return chain.proceed(); }
             if (device == null) return chain.proceed();
             if (!host.matches(device.getAddress())) {
+                if (host.isSmartRoutingStandby(device.getAddress())) {
+                    Object authorized = chain.proceed(new Object[] {"airpodsRepository", "get_state", new Bundle(request)});
+                    if (!(authorized instanceof Bundle)) return authorized;
+                    Bundle answer = host.standbyRepository(action, request, device.getAddress());
+                    if (answer != null) return answer;
+                }
                 if ("send_command".equals(action) && host.disconnectedTarget(device.getAddress())) {
+                    HubHost hub = HubHost.current();
+                    if (hub != null && "air_anc".equals(key)) {
+                        int val;
+                        try { val = Integer.parseInt(request.getString("extra_value", ""), 16); }
+                        catch (NumberFormatException ignored) { val = 0; }
+                        if (val >= 1 && val <= 4) hub.requestAncFromHost(device.getAddress(), val);
+                        else hub.requestWakeFromHost(false);
+                    }
                     Bundle rejected = new Bundle(request);
                     rejected.putInt("extra_command_state", 0);
                     return rejected;
@@ -145,6 +159,56 @@ final class NativeControlHost {
             preferences.getLong("panel_heartbeat", -1), SystemClock.elapsedRealtime());
     }
 
+    private boolean isSmartRoutingStandby(String address) {
+        HubReader reader = HubHost.current() == null ? null : HubHost.current().reader;
+        boolean awake = reader != null && reader.getBoolean("smart_routing_awake", false);
+        return ReloadLifecycle.isActive() && NativeControlWire.isSmartRoutingStandbyTarget(address,
+            preferences.getString("address", ""), preferences.getBoolean("enabled", false),
+            preferences.getBoolean("native_connected", false), awake);
+    }
+
+    private Bundle standbyRepository(String action, Bundle request, String address) {
+        String key = request.getString("extra_key", "");
+        Bundle result = new Bundle(request);
+        if ("check_feature_support".equals(action)) {
+            result.putBoolean("extra_feature_support", "NoiseControl".equals(key));
+            return result;
+        }
+        if ("get_state".equals(action)) {
+            if ("type".equals(key)) {
+                result.putString("extra_value", TEMPLATE);
+                return result;
+            }
+            if ("air_anc".equals(key)) {
+                int cached = preferences.getInt("panel_anc", 0);
+                result.putString("extra_value", cached >= 1 && cached <= 4
+                    ? String.format(Locale.ROOT, "%02X", cached) : "02");
+                return result;
+            }
+            String value = read(key);
+            if (value != null) {
+                result.putString("extra_value", value);
+                return result;
+            }
+            return null;
+        }
+        if ("send_command".equals(action) && "air_anc".equals(key)) {
+            int value;
+            try { value = Integer.parseInt(request.getString("extra_value", ""), 16); }
+            catch (NumberFormatException ignored) { value = 0; }
+            HubHost hub = HubHost.current();
+            boolean accepted = hub != null && hub.requestAncFromHost(address, value);
+            result.putInt("extra_command_state", accepted ? 1 : 0);
+            return result;
+        }
+        if ("set_state".equals(action)) return result;
+        if ("send_command".equals(action)) {
+            result.putInt("extra_command_state", 0);
+            return result;
+        }
+        return null;
+    }
+
     private boolean usesNative(String address) {
         HubHost hub = HubHost.current();
         return hub != null && hub.hasNativeAacp(address);
@@ -182,8 +246,16 @@ final class NativeControlHost {
             int value;
             try { value = Integer.parseInt(request.getString("extra_value", ""), 16); }
             catch (NumberFormatException error) { value = 0; }
-            boolean accepted = value >= 1 && value <= 4 && preferences.getBoolean("panel_anc_available", false) &&
-                !preferences.getBoolean("panel_anc_pending", false) && send("anc", value);
+            boolean accepted = false;
+            if (value >= 1 && value <= 4) {
+                if (preferences.getBoolean("panel_anc_available", false) &&
+                    !preferences.getBoolean("panel_anc_pending", false) && send("anc", value)) {
+                    accepted = true;
+                } else if (preferences.getBoolean("smart_routing_awake", false)) {
+                    HubHost hub = HubHost.current();
+                    accepted = hub != null && hub.requestAncFromHost(address, value);
+                }
+            }
             result.putInt("extra_command_state", accepted ? 1 : 0);
             return result;
         }

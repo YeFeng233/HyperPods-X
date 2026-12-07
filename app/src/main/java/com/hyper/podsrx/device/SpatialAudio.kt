@@ -206,6 +206,12 @@ class SpatialAudio(
         val answer = request(SpatialWire.AUDIO_ROUTE, Bundle().apply { putBoolean("connect", connect) }, address = addr)
         return answer.getBoolean("ok")
     }
+    suspend fun setAudioGate(mode: com.hyper.podsrx.protocol.AudioGateMode): Boolean {
+        val addr = DeviceRepository.state.value.address
+        if (addr.isBlank()) return false
+        val answer = request(SpatialWire.AUDIO_GATE, Bundle().apply { putInt("mode", mode.wireValue) }, address = addr)
+        return answer.getBoolean("ok")
+    }
     private suspend fun refresh(){
         val current=DeviceRepository.state.value
         if(current.address.isEmpty())return

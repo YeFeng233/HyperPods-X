@@ -15,10 +15,10 @@ public final class NativeControlWire {
             heartbeat >= 0 && now >= heartbeat && now - heartbeat <= 30_000;
     }
 
-    /** A bounded, read-only presentation lease while a known session reads back settings. */
+    /** A bounded presentation lease while a known session reads back settings (including stealth L2CAP). */
     public static boolean isPresentationTarget(String target, String bound, String model,
             boolean enabled, boolean connected, boolean audioRoute, long readbackUntil, long heartbeat, long now) {
-        boolean refreshing = audioRoute && now < readbackUntil && readbackUntil - now <= 5_000;
+        boolean refreshing = now < readbackUntil && readbackUntil - now <= 5_000;
         return isCurrentTarget(target, bound, model, enabled, connected || refreshing, heartbeat, now);
     }
 
@@ -28,6 +28,13 @@ public final class NativeControlWire {
         return target != null && bound != null && !bound.isEmpty() && enabled &&
             target.equalsIgnoreCase(bound) && !connected &&
             !isPresentationTarget(target, bound, model, enabled, false, audioRoute, readbackUntil, heartbeat, now);
+    }
+
+    /** True when the bound headset is dormant but Smart Routing allows waking ANC controls from panel. */
+    public static boolean isSmartRoutingStandbyTarget(String target, String bound, boolean enabled,
+            boolean connected, boolean smartRoutingAwake) {
+        return target != null && bound != null && !bound.isEmpty() && enabled &&
+            !connected && smartRoutingAwake && target.equalsIgnoreCase(bound);
     }
 
     /** True when the bound headset settings entry should open the module's page. */

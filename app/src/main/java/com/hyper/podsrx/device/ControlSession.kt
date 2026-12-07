@@ -13,9 +13,12 @@ import com.hyper.podsrx.i18n.stringResolver
 import com.hyper.podsrx.i18n.text
 import com.hyper.podsrx.protocol.Aacp
 import com.hyper.podsrx.protocol.AacpFramer
+import com.hyper.podsrx.protocol.AudioGateMode
 import com.hyper.podsrx.protocol.ControlCommands
 import com.hyper.podsrx.protocol.ControlCommands.Command
 import com.hyper.podsrx.protocol.Event
+import com.hyper.podsrx.protocol.OnDemandRoutingPolicy
+import com.hyper.podsrx.protocol.WakeIntent
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -38,15 +41,19 @@ class ControlSession(
     private val context: Context,
     private val scope: CoroutineScope,
     private val hub: Host,
-    private val listener: Listener
+    private val listener: Listener,
+    private val wakePolicy: OnDemandRoutingPolicy = OnDemandRoutingPolicy(),
+    private val setAudioGate: suspend (AudioGateMode) -> Boolean = { false },
+    private val onPageFailed: () -> Unit = {},
 ) {
     private val strings = context.stringResolver()
     interface Host {
         val nativeAacp: StateFlow<HubClient.NativeAacp?>
-        fun canOpenDirect(address: String): Boolean
+        fun canOpenDirect(address: String, allowOnDemand: Boolean = false): Boolean
         fun writeAacp(link: HubClient.NativeAacp, packet: ByteArray): Boolean
         fun restartNativeAacp(link: HubClient.NativeAacp): Boolean
         suspend fun prepareNativeHandoff(): Boolean
+        suspend fun retireStandby(): Boolean = false
     }
 
     interface Listener {
@@ -70,6 +77,8 @@ class ControlSession(
     private val nativeHandoffRequested=AtomicBoolean(false)
     private val outbox=Channel<Command>(Channel.UNLIMITED)
     private val reconnect=Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var deferredControl: Triple<Int, List<Int>, Long>? = null
+    @Volatile private var activePageAttempt = false
     private val commands=ControlCommands(Controls::allowed,object:ControlCommands.Effects {
         override fun accepted(command:Command) {
             traceControl(command.id,"accepted",command.token) { "target=${command.values} actual=${DeviceRepository.state.value.controls[command.id]}" }
@@ -96,6 +105,7 @@ class ControlSession(
     /** Whether HFP or A2DP is up on the current link; null until a link is seen coming up. */
     @Volatile private var audio:Boolean?=null
     @Volatile private var linkedAt=0L
+    @Volatile private var directSettingsRequestedSession: Long = 0L
 
     /** The bound headset's ACL came up or went down. */
     fun linkChanged(up:Boolean) {
@@ -144,7 +154,30 @@ class ControlSession(
     internal fun enqueue(
         id: Int, values: List<Int>, state: PodsState = DeviceRepository.state.value, reportRejection: Boolean = true
     ): ControlCommands.Admission {
-        val view = ControlCommands.View(state.connected, state.controlRefreshUntil != 0L, state.controls, state.pending, state.equalizer)
+        touchStealthActivity()
+        val settingsReady = when (val current = transport) {
+            is Transport.Native -> true
+            is Transport.Direct -> directSettingsRequestedSession == current.sequence
+            null -> false
+        }
+        val allowDirectModeWrite = state.connected && id == ControlCommands.MODE && id !in state.controls &&
+            state.address.isNotBlank() && state.vendorSpoof && state.smartRouting && settingsReady
+        val awaitWakeOrReadback = !state.connected || (id !in state.controls && !allowDirectModeWrite)
+        if (awaitWakeOrReadback && state.address.isNotBlank() && state.vendorSpoof && state.smartRouting &&
+            (id == ControlCommands.MODE || id == ControlCommands.ADAPTIVE)) {
+            val now = SystemClock.elapsedRealtime()
+            deferredControl = Triple(id, values, now + DEFERRED_CONTROL_TTL_MS)
+            if (!state.connected) wakeFor(WakeIntent.STEALTH_CONTROL, manual = true)
+            DeviceRepository.log("Queued control 0x${id.toString(16)} for stealth wake/readback")
+            if (reportRejection && !state.connected) DeviceRepository.message(R.string.opening_control_channel)
+            return ControlCommands.Admission.Rejected(ControlCommands.Rejection.NOT_CONNECTED)
+        }
+        val effectiveControls = if (allowDirectModeWrite) {
+            state.controls + (id to listOf(0))
+        } else {
+            state.controls
+        }
+        val view = ControlCommands.View(state.connected, state.controlRefreshUntil != 0L, effectiveControls, state.pending, state.equalizer)
         val admission = commands.enqueue(id, values, view)
         if (admission is ControlCommands.Admission.Rejected && reportRejection) {
             DeviceRepository.message(when (admission.reason) {
@@ -160,6 +193,33 @@ class ControlSession(
             return ControlCommands.Admission.Rejected(ControlCommands.Rejection.NOT_CONNECTED)
         }
         return admission
+    }
+
+    fun wakeFor(intent: WakeIntent, manual: Boolean = false, reverse: Boolean = false): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val accepted = synchronized(wakePolicy) { wakePolicy.requestWake(intent, now, manual, reverse) }
+        if (accepted) {
+            DeviceRepository.log("OnDemand wake requested: intent=$intent manual=$manual reverse=$reverse")
+            reconnect.trySend(Unit)
+        }
+        return accepted
+    }
+
+    fun touchStealthActivity() {
+        synchronized(wakePolicy) { wakePolicy.touchStealthActivity(SystemClock.elapsedRealtime()) }
+    }
+
+    fun hasPendingWork(): Boolean = deferredControl != null || DeviceRepository.state.value.pending.isNotEmpty()
+
+    suspend fun retireStandby() {
+        val current = transport
+        synchronized(wakePolicy) { wakePolicy.onStandbyRetired() }
+        deferredControl = null
+        if (current is Transport.Native) {
+            hub.retireStandby()
+        }
+        closeSocket()
+        DeviceRepository.log("Retired standby AACP L2CAP channel to dormant BLE-only")
     }
 
     /** Read alongside observable state.pending; the wish survives a readback reconnect. */
@@ -194,6 +254,18 @@ class ControlSession(
         traceControl(event.id,"readback",report.expected?.token,session) {
             "actual=${event.value} target=${report.expected?.values} matched=${if(report.expected==null)"n/a" else report.matched.toString()}"
         }
+        val deferred = deferredControl
+        if (deferred != null && deferred.first == event.id) {
+            deferredControl = null
+            if (SystemClock.elapsedRealtime() <= deferred.third) {
+                val snap = DeviceRepository.state.value
+                if (snap.connected && snap.controlRefreshUntil == 0L) {
+                    scope.launch {
+                        enqueue(deferred.first, deferred.second, DeviceRepository.state.value, reportRejection = false)
+                    }
+                }
+            }
+        }
     }
 
     fun onEqualizer(event: Event.Equalizer) {
@@ -226,7 +298,21 @@ class ControlSession(
                         if (commands.isCurrent(command)) restartNativeSettings(current)
                     } else if (current is Transport.Direct) {
                         delay(ControlCommands.READBACK_AFTER_MS)
-                        if (transport !== current || !commands.claimReadback(command)) return@launch
+                        if (transport !== current || !commands.isCurrent(command)) return@launch
+                        val currentState = DeviceRepository.state.value
+                        val smartRoutingStandby = currentState.vendorSpoof && currentState.smartRouting &&
+                            (audio == false || currentState.smartRoutingState.yieldedToPeer || currentState.smartRoutingState.audioSourceIsRemote)
+                        if (smartRoutingStandby) {
+                            runCatching {
+                                write(current, Aacp.notifications())
+                                val retryPacket = if (id == ControlCommands.EQUALIZER) Aacp.equalizer(command.values)
+                                    else Aacp.control(id, command.values)
+                                write(current, retryPacket)
+                            }
+                            DeviceRepository.log("Retried AACP 0x${id.toString(16)} readback in place during Smart Routing standby")
+                            return@launch
+                        }
+                        if (!commands.claimReadback(command)) return@launch
                         try {
                             prepareReadback(current)
                             DeviceRepository.log(strings(R.string.reconnecting_for_readback))
@@ -267,6 +353,19 @@ class ControlSession(
                 output.flush()
             }
         }
+    }
+
+    private fun flushDeferredControlIfReady() {
+        val deferred = deferredControl ?: return
+        if (SystemClock.elapsedRealtime() > deferred.third) {
+            deferredControl = null
+            return
+        }
+        val snap = DeviceRepository.state.value
+        if (!snap.connected || snap.controlRefreshUntil != 0L) return
+        if (deferred.first != ControlCommands.MODE && deferred.first !in snap.controls) return
+        deferredControl = null
+        enqueue(deferred.first, deferred.second, snap, reportRejection = false)
     }
 
     private suspend fun requestSettings(current: Transport.Direct) {
@@ -362,43 +461,56 @@ class ControlSession(
                 val adapter=context.getSystemService(BluetoothManager::class.java).adapter ?: throw IOException(strings(R.string.bluetooth_unavailable))
                 if(!adapter.isEnabled)throw IOException(strings(R.string.bluetooth_disabled))
                 val target=adapter.getRemoteDevice(DeviceRepository.state.value.address)
-                if(!linkUp(target)){
+                val nowMs = SystemClock.elapsedRealtime()
+                val currentlyLinked = linkUp(target)
+                val allowPage = synchronized(wakePolicy) { wakePolicy.shouldAllowPage(currentlyLinked, nowMs) }
+                val currentIntent = synchronized(wakePolicy) { wakePolicy.intent }
+                if(!allowPage){
+                    activePageAttempt = false
                     DeviceRepository.update{it.copy(status=text(R.string.waiting_earbuds))}
                     reconnect.receive()
                     continue
                 }
-                // A channel opened before the audio profiles heard no settings for 5-20 s. Give the
-                // profiles a short head start, then only open a control-only link while the phone
-                // is in use.
-                val audioWait=linkedAt+AUDIO_WAIT_MS-SystemClock.elapsedRealtime()
-                if(audio==false&&audioWait>0){
-                    DeviceRepository.update{it.copy(status=text(R.string.waiting_audio_connection))}
-                    withTimeoutOrNull(audioWait){reconnect.receive()}
-                    continue
+                val isOnDemandPage = !currentlyLinked && currentIntent != WakeIntent.PASSIVE
+                if (currentlyLinked) {
+                    // A channel opened before the audio profiles heard no settings for 5-20 s. Give the
+                    // profiles a short head start, then only open a control-only link while the phone
+                    // is in use.
+                    val audioWait=linkedAt+AUDIO_WAIT_MS-nowMs
+                    if(audio==false&&audioWait>0){
+                        DeviceRepository.update{it.copy(status=text(R.string.waiting_audio_connection))}
+                        withTimeoutOrNull(audioWait){reconnect.receive()}
+                        continue
+                    }
+                    // A control-only ACL can remain while the earbuds are serving another phone. Do
+                    // not page that link from the background unless Smart Routing is enabled.
+                    val smartRoutingActive = DeviceRepository.state.value.let { it.vendorSpoof && it.smartRouting }
+                    if(audio==false&&!smartRoutingActive&&!phoneInUse()){
+                        DeviceRepository.update{it.copy(status=text(R.string.waiting_audio_connection))}
+                        withTimeoutOrNull(PHONE_RECHECK_MS){reconnect.receive()}
+                        continue
+                    }
+                    // A direct socket can page the headset away from the device it is playing on.
+                    if(!smartRoutingActive&&!phoneInUse()){
+                        DeviceRepository.update{it.copy(status=text(R.string.waiting_audio_connection))}
+                        withTimeoutOrNull(PHONE_RECHECK_MS){reconnect.receive()}
+                        continue
+                    }
+                    if(BluetoothRouteGuard.hasCompetingOutput(context, target.address)){
+                        DeviceRepository.update{it.copy(status=text(R.string.waiting_audio_connection))}
+                        withTimeoutOrNull(PHONE_RECHECK_MS){reconnect.receive()}
+                        continue
+                    }
                 }
-                // A control-only ACL can remain while the earbuds are serving another phone. Do
-                // not page that link from the background unless Smart Routing is enabled.
-                val smartRoutingActive = DeviceRepository.state.value.let { it.vendorSpoof && it.smartRouting }
-                if(audio==false&&!smartRoutingActive&&!phoneInUse()){
-                    DeviceRepository.update{it.copy(status=text(R.string.waiting_audio_connection))}
-                    withTimeoutOrNull(PHONE_RECHECK_MS){reconnect.receive()}
-                    continue
-                }
-                // A direct socket can page the headset away from the device it is playing on.
-                if(!smartRoutingActive&&!phoneInUse()){
-                    DeviceRepository.update{it.copy(status=text(R.string.waiting_audio_connection))}
-                    withTimeoutOrNull(PHONE_RECHECK_MS){reconnect.receive()}
-                    continue
-                }
-                if(BluetoothRouteGuard.hasCompetingOutput(context, target.address)){
-                    DeviceRepository.update{it.copy(status=text(R.string.waiting_audio_connection))}
-                    withTimeoutOrNull(PHONE_RECHECK_MS){reconnect.receive()}
-                    continue
-                }
-                if (!hub.canOpenDirect(target.address)) {
+                if (!hub.canOpenDirect(target.address, allowOnDemand = isOnDemandPage)) {
                     DeviceRepository.update { it.copy(status = text(R.string.waiting_native_aacp)) }
                     withTimeoutOrNull(PHONE_RECHECK_MS) { reconnect.receive() }
                     continue
+                }
+                activePageAttempt = isOnDemandPage
+                if (isOnDemandPage) {
+                    // Enforce AACP-First: lock A2DP/HFP before paging PSM 0x1001 so the OS never steals audio first.
+                    setAudioGate(AudioGateMode.BLOCK_STEALTH_CONTROL)
                 }
                 // Needs BLUETOOTH_SCAN, which the app no longer asks for.
                 runCatching{if(adapter.isDiscovering)adapter.cancelDiscovery()}
@@ -412,34 +524,65 @@ class ControlSession(
                 val direct = Transport.Direct(sessionSequence.incrementAndGet(), opened)
                 current = direct
                 transport = direct
-                if (!hub.canOpenDirect(target.address)) continue
-                val timeout=scope.launch{delay(12000);if(!opened.isConnected)runCatching{opened.close()}}
+                if (!hub.canOpenDirect(target.address, allowOnDemand = isOnDemandPage)) continue
+                val pageTimeoutMs = if (isOnDemandPage) ON_DEMAND_PAGE_TIMEOUT_MS else 12000L
+                val timeout=scope.launch{delay(pageTimeoutMs);if(!opened.isConnected)runCatching{opened.close()}}
                 try{opened.connect()}finally{timeout.cancel()}
                 if (hub.nativeAacp.value != null) continue
+                synchronized(wakePolicy) { wakePolicy.onPageSucceeded(SystemClock.elapsedRealtime()) }
+                activePageAttempt = false
                 markOpened(R.string.l2cap_connected)
                 requestSettings(direct)
+                directSettingsRequestedSession = direct.sequence
                 delay(HANDSHAKE_INTERVAL_MS)
                 write(direct, Aacp.keyRequest(1))
                 write(direct, Aacp.keyRequest(4))
+                scope.launch {
+                    delay(350L)
+                    if (transport === direct) flushDeferredControlIfReady()
+                }
                 // An accepted channel can stay silent after the handshake. A blocking read never
                 // returns then, so closing the socket is what lets the loop reconnect.
                 val received=AtomicBoolean(false)
                 val settled=AtomicBoolean(false)
                 watchdog=scope.launch{
-                    delay(SILENT_HANDSHAKE_MS)
+                    delay(2_200L)
+                    if (!settled.get() && opened.isConnected) {
+                        runCatching {
+                            requestSettings(direct)
+                            write(direct, Aacp.keyRequest(1))
+                        }
+                    }
+                    delay(SILENT_HANDSHAKE_MS - 2_200L)
                     val heard=received.get()
-                    if(!heard||(!settled.get()&&silentRetries<SILENT_RETRIES)){
+                    if (!heard) {
                         silent.set(true)
-                        DeviceRepository.log(strings(R.string.handshake_retry, SILENT_HANDSHAKE_MS/1000, if(heard)strings(R.string.settings_not_received) else strings(R.string.no_response)))
+                        DeviceRepository.log(strings(R.string.handshake_retry, SILENT_HANDSHAKE_MS/1000, strings(R.string.no_response)))
                         runCatching{opened.close()}
+                        return@launch
+                    }
+                    if (!settled.get()) {
+                        delay(HEARD_SETTLE_GRACE_MS)
+                        if (!settled.get() && silentRetries < SILENT_RETRIES) {
+                            silent.set(true)
+                            DeviceRepository.log(strings(R.string.handshake_retry, (SILENT_HANDSHAKE_MS + HEARD_SETTLE_GRACE_MS) / 1000, strings(R.string.settings_not_received)))
+                            runCatching{opened.close()}
+                        }
                     }
                 }
                 val framer=AacpFramer(); val buffer=ByteArray(65536)
                 while(scope.isActive) {
                     val count=opened.inputStream.read(buffer)
                     if(count<=0)throw IOException(strings(R.string.control_channel_closed))
-                    received.set(true)
+                    if (!received.getAndSet(true)) {
+                        val preview = (0 until minOf(count, 6)).joinToString(" ") { "%02x".format(buffer[it].toInt() and 0xFF) }
+                        DeviceRepository.log("L2CAP first RX len=$count head=$preview")
+                    }
                     for(packet in framer.feed(buffer.copyOf(count))){
+                        if (!settled.get() && packet.size >= 6) {
+                            val hdr = "%02x%02x".format(packet[0].toInt() and 0xFF, packet[4].toInt() and 0xFF)
+                            DeviceRepository.log("AACP RX frame len=${packet.size} hdr_op=$hdr")
+                        }
                         if (onPacket(packet, direct.sequence) && !settled.getAndSet(true)) {
                             watchdog.cancel()
                             silentRetries = 0
@@ -448,6 +591,16 @@ class ControlSession(
                 }
             } catch(e:Exception) {
                 if(!scope.isActive)break
+                if (activePageAttempt) {
+                    activePageAttempt = false
+                    val backoffMs = synchronized(wakePolicy) { wakePolicy.onPageFailed(SystemClock.elapsedRealtime()) }
+                    DeviceRepository.log("OnDemand L2CAP page failed (${e.message ?: e.javaClass.simpleName}); backoff=${backoffMs}ms")
+                    scope.launch {
+                        val yielded = DeviceRepository.state.value.smartRoutingState.yieldedToPeer
+                        setAudioGate(if (yielded) AudioGateMode.BLOCK_YIELDED else AudioGateMode.ALLOW)
+                    }
+                    onPageFailed()
+                }
                 val forReadback = commands.disconnected { preserve ->
                     DeviceRepository.update{
                         val refresh=preserve&&it.controlRefreshUntil>SystemClock.elapsedRealtime()
@@ -462,6 +615,9 @@ class ControlSession(
                 FrameworkBridge.publish(); DeviceRepository.saveDiagnostics()
             } finally {
                 watchdog?.cancel()
+                if (current is Transport.Direct && directSettingsRequestedSession == current.sequence) {
+                    directSettingsRequestedSession = 0L
+                }
                 if (transport === current) transport = null
                 if (current is Transport.Direct) runCatching { current.socket.close() }
             }
@@ -486,6 +642,7 @@ class ControlSession(
     }
 
     private fun markOpened(log: Int): Boolean {
+        synchronized(wakePolicy) { wakePolicy.onPageSucceeded(SystemClock.elapsedRealtime()) }
         val wasReadback = commands.opened()
         DeviceRepository.log(strings(log))
         DeviceRepository.update { it.copy(status = text(R.string.reading_earbud_state), connected = true) }
@@ -506,7 +663,8 @@ class ControlSession(
         }
         val event = Aacp.decode(packet) ?: return false
         listener.onEvent(event, session)
-        if (event is Event.Information && transport is Transport.Direct && nativeHandoffRequested.compareAndSet(false, true)) {
+        val allowAutoNativeHandoff = synchronized(wakePolicy) { wakePolicy.intent == WakeIntent.PASSIVE } && deferredControl == null
+        if (allowAutoNativeHandoff && event is Event.Information && transport is Transport.Direct && nativeHandoffRequested.compareAndSet(false, true)) {
             scope.launch {
                 if (hub.prepareNativeHandoff()) {
                     delay(250)
@@ -516,16 +674,21 @@ class ControlSession(
                 }
             }
         }
-        return event is Event.Information || event is Event.Control
+        return event is Event.Information || event is Event.Control ||
+            event is Event.Batteries || event is Event.ConnectedDevices ||
+            event is Event.AudioSource || event is Event.SmartRouting
     }
 
     private companion object {
         const val HANDSHAKE_INTERVAL_MS = 200L
         const val NATIVE_SETTING_READBACK_MS = 500L
         const val SILENT_HANDSHAKE_MS=5000L
+        const val HEARD_SETTLE_GRACE_MS = 5000L
         const val SILENT_RETRIES=3
         const val AUDIO_WAIT_MS=3000L
         const val PHONE_RECHECK_MS=5000L
+        const val ON_DEMAND_PAGE_TIMEOUT_MS = 8_000L
+        const val DEFERRED_CONTROL_TTL_MS = 30_000L
     }
 
     private fun phoneInUse():Boolean {

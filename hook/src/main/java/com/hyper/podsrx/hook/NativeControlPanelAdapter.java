@@ -28,6 +28,7 @@ import java.lang.reflect.Modifier;
 import java.util.Collections;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -71,6 +72,7 @@ final class NativeControlPanelAdapter {
     private final Runnable synchronize = this::synchronizePanels;
     private SharedPreferences.OnSharedPreferenceChangeListener listener;
     private String lastTargetDiagnostic;
+    private volatile long lastWakeRequestedAt;
     private volatile boolean closed;
     private final AtomicInteger pendingCommands = new AtomicInteger();
     private final ExecutorService commands = Executors.newSingleThreadExecutor(task -> {
@@ -81,13 +83,17 @@ final class NativeControlPanelAdapter {
 
     private static final class Panel {
         final WeakReference<View> detail;
+        final WeakReference<ViewGroup> card;
         final WeakReference<View> adaptive;
         final List<WeakReference<View>> nativeOrder = new ArrayList<>();
         String address;
         long lastRequest;
         int lastMode;
+        int optimisticMode;
+        long optimisticUntil;
         Panel(View detail, View adaptive, String address, ViewGroup card) {
             this.detail = new WeakReference<>(detail);
+            this.card = new WeakReference<>(card);
             this.adaptive = new WeakReference<>(adaptive);
             this.address = address;
             for (int i = 0; i < card.getChildCount(); i++) nativeOrder.add(new WeakReference<>(card.getChildAt(i)));
@@ -239,16 +245,17 @@ final class NativeControlPanelAdapter {
             if (!adapter.active()) return chain.proceed();
             if (chain.getThisObject() instanceof View card) {
                 View owner = adapter.enclosingDetail(card);
-                if (owner != null && adapter.isDisconnectedDetail(owner)) return null;
+                if (owner != null && adapter.isDisconnectedDetail(owner) && !adapter.isSmartRoutingStandbyDetail(owner)) {
+                    return null;
+                }
             }
             Panel panel = adapter.panels.get(chain.getThisObject());
             if (panel != null) {
                 try {
                     View detail = panel.detail.get();
-                    int mode = detail == null ? 0 : adapter.confirmedMode(detail);
+                    int confirmed = detail == null ? 0 : adapter.confirmedMode(detail);
+                    int mode = adapter.effectiveMode(panel, confirmed);
                     if (mode >= 1 && mode <= 4) {
-                        // Native callbacks optimistically select a requested mode.
-                        // Keep selection on the acknowledged AACP state until its update.
                         if (panel.lastMode == mode) return null;
                         return chain.proceed(new Object[] {index(mode)});
                     }
@@ -333,7 +340,8 @@ final class NativeControlPanelAdapter {
             if (key == null || "panel_anc".equals(key) || "panel_anc_pending".equals(key) ||
                 "panel_anc_available".equals(key) || "native_connected".equals(key) ||
                 "panel_readback_until".equals(key) || "panel_audio_route".equals(key) ||
-                "panel_model".equals(key) || "address".equals(key) || "enabled".equals(key)) {
+                "panel_model".equals(key) || "address".equals(key) || "enabled".equals(key) ||
+                "smart_routing_awake".equals(key)) {
                 scheduleSynchronize();
             }
         };
@@ -425,9 +433,23 @@ final class NativeControlPanelAdapter {
     private int confirmedMode(View detail) throws ReflectiveOperationException {
         Object info = deviceInfo.invoke(detail);
         String target = info == null ? null : (String) address.get(info);
-        if (!fresh(target)) return 0;
+        boolean live = fresh(target);
+        boolean standby = isSmartRoutingStandbyDetail(detail);
+        boolean smartLive = freshTarget(target) && preferences.getBoolean("smart_routing_awake", false);
+        if (!live && !standby && !smartLive) return 0;
         int mode = preferences.getInt("panel_anc", 0);
-        return mode >= 1 && mode <= 4 ? mode : 0;
+        if (mode >= 1 && mode <= 4) return mode;
+        return (standby || smartLive) ? 2 : 0;
+    }
+
+    private int effectiveMode(Panel panel, int confirmed) {
+        if (panel == null || panel.optimisticMode == 0) return confirmed;
+        long now = SystemClock.elapsedRealtime();
+        if (confirmed == panel.optimisticMode || now > panel.optimisticUntil) {
+            panel.optimisticMode = 0;
+            return confirmed;
+        }
+        return panel.optimisticMode;
     }
 
     private boolean refresh(View detail) throws ReflectiveOperationException {
@@ -437,6 +459,7 @@ final class NativeControlPanelAdapter {
         details.add(detail);
         Context context = detail.getContext();
         String pkg = context.getPackageName();
+        maybeRequestStealthWake(detail);
         int cardId = detail.getResources().getIdentifier("anc_select_card", "id", pkg);
         int titleId = detail.getResources().getIdentifier("anc_card_text", "id", pkg);
         if (cardId == 0 || titleId == 0) return false;
@@ -475,7 +498,12 @@ final class NativeControlPanelAdapter {
             panel = new Panel(detail, adaptive, target, card);
             panels.put(card, panel);
             Panel endpoint = panel;
-            adaptive.setOnClickListener(clicked -> requestAdaptive(endpoint, clicked));
+            for (int i = 0; i < panel.nativeOrder.size(); i++) {
+                View item = panel.nativeOrder.get(i).get();
+                if (item == null) continue;
+                int itemMode = modeForNativeIndex(i);
+                item.setOnClickListener(clicked -> requestMode(endpoint, clicked, itemMode));
+            }
             applyAdaptiveIcon(adaptive);
         }
         View adaptive = panel.adaptive.get();
@@ -483,15 +511,23 @@ final class NativeControlPanelAdapter {
         panel.address = target;
         adaptive.setVisibility(View.VISIBLE);
         panel.arrange(card, true);
+        int displayMode = effectiveMode(panel, mode);
         Object section = ancSection.get(detail);
-        if (section != null) currentNativeMode.setInt(section, switch (mode) { case 1 -> 2; case 2 -> 0; case 3 -> 1; default -> -1; });
-        if (panel.lastMode != mode) {
-            selectItem.invoke(card, index(mode));
-            panel.lastMode = mode;
+        if (section != null) currentNativeMode.setInt(section, switch (displayMode) { case 1 -> 2; case 2 -> 0; case 3 -> 1; default -> -1; });
+        if (panel.lastMode != displayMode) {
+            selectItem.invoke(card, index(displayMode));
+            panel.lastMode = displayMode;
         }
-        boolean enabled = preferences.getBoolean("native_connected", false) &&
-            preferences.getLong("panel_readback_until", 0) == 0 && !preferences.getBoolean("panel_anc_pending", false);
-        applyControlAvailability(detail, false, enabled);
+        boolean standby = isSmartRoutingStandbyDetail(detail);
+        if (standby) {
+            applyControlAvailability(detail, true, false);
+            applySelectCardAvailability(detail, "anc_select_card", pkg, true, true, false);
+        } else {
+            boolean smartAwake = preferences.getBoolean("smart_routing_awake", false);
+            boolean enabled = smartAwake || (preferences.getBoolean("native_connected", false) &&
+                preferences.getLong("panel_readback_until", 0) == 0 && !preferences.getBoolean("panel_anc_pending", false));
+            applyControlAvailability(detail, false, enabled);
+        }
         if (layoutChanged) {
             card.setVisibility(View.VISIBLE);
             title.setVisibility(View.VISIBLE);
@@ -530,33 +566,65 @@ final class NativeControlPanelAdapter {
         }
     }
 
-    private void requestAdaptive(Panel panel, View clicked) {
-        if (!active()) return;
+    private void maybeRequestStealthWake(View detail) {
+        try {
+            if (!isSmartRoutingStandbyDetail(detail)) return;
+            long now = SystemClock.elapsedRealtime();
+            if (now - lastWakeRequestedAt < 8_000L) return;
+            lastWakeRequestedAt = now;
+            String target = detailAddress(detail);
+            Context appContext = detail.getContext().getApplicationContext();
+            commands.execute(() -> {
+                try {
+                    appContext.getContentResolver().call(
+                        Uri.parse(HubWire.PROVIDER_URI), HubWire.WAKE_CONTROL_METHOD, target, null);
+                } catch (RuntimeException error) {
+                    DiagnosticLog.w("HyperPods-X", "Native panel stealth wake skipped", error);
+                }
+            });
+        } catch (ReflectiveOperationException | RuntimeException ignored) {}
+    }
+
+    private void requestMode(Panel panel, View clicked, int targetMode) {
+        if (!active() || targetMode < 1 || targetMode > 4) return;
         try {
             View detail = panel.detail.get();
             long now = SystemClock.elapsedRealtime();
-            if (detail == null || confirmedMode(detail) == 0 || !fresh(panel.address) ||
-                preferences.getInt("panel_anc", 0) == 4 || preferences.getBoolean("panel_anc_pending", false) ||
-                now - panel.lastRequest < 300) return;
+            boolean standby = isSmartRoutingStandbyDetail(detail);
+            boolean smartAwake = preferences.getBoolean("smart_routing_awake", false);
+            if (detail == null || (!standby && !(smartAwake && freshTarget(panel.address)) && (confirmedMode(detail) == 0 || !fresh(panel.address))) ||
+                now - panel.lastRequest < 250) return;
+            if (!standby && !smartAwake && preferences.getBoolean("panel_anc_pending", false)) return;
+            if (panel.optimisticMode == 0 && preferences.getInt("panel_anc", 0) == targetMode &&
+                !preferences.getBoolean("panel_anc_pending", false)) return;
             panel.lastRequest = now;
+            panel.optimisticMode = targetMode;
+            panel.optimisticUntil = now + 8_000L;
+            ViewGroup card = panel.card.get();
+            if (card != null && panel.lastMode != targetMode) {
+                selectItem.invoke(card, index(targetMode));
+                panel.lastMode = targetMode;
+            }
+            main.postDelayed(synchronize, 8_200L);
             clicked.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
             String target = panel.address;
+            String wireValue = String.format(Locale.ROOT, "%02X", targetMode);
             Context context = clicked.getContext().getApplicationContext();
             pendingCommands.incrementAndGet();
             try { commands.execute(() -> {
                 try {
-                    if (!fresh(target) || preferences.getBoolean("panel_anc_pending", false)) return;
+                    if (!fresh(target) && !standby && !preferences.getBoolean("smart_routing_awake", false)) return;
                     BluetoothManager manager = context.getSystemService(BluetoothManager.class);
                     if (manager == null || manager.getAdapter() == null) return;
                     Bundle request = new Bundle();
                     request.putString("extra_key", "air_anc");
-                    request.putString("extra_value", "04");
+                    request.putString("extra_value", wireValue);
                     request.putParcelable(BluetoothDevice.EXTRA_DEVICE, manager.getAdapter().getRemoteDevice(target));
                     Bundle result = context.getContentResolver().call(REPOSITORY, "airpodsRepository", "send_command", request);
                     if (result == null || result.getInt("extra_command_state", 0) != 1)
-                        DiagnosticLog.w("HyperPods-X", "Native adaptive request was not accepted");
+                        DiagnosticLog.w("HyperPods-X", "Native ANC request " + wireValue + " was not accepted");
                 } catch (RuntimeException error) {
-                    DiagnosticLog.w("HyperPods-X", "Native adaptive request unavailable", error);
+                    DiagnosticLog.w("HyperPods-X", "Native ANC request unavailable", error);
                 } finally {
                     pendingCommands.decrementAndGet();
                 }
@@ -565,8 +633,12 @@ final class NativeControlPanelAdapter {
                 throw error;
             }
         } catch (ReflectiveOperationException | RuntimeException error) {
-            DiagnosticLog.w("HyperPods-X", "Native adaptive control unavailable", error);
+            DiagnosticLog.w("HyperPods-X", "Native listening control unavailable", error);
         }
+    }
+
+    private static int modeForNativeIndex(int nativeIndex) {
+        return switch (nativeIndex) { case 0 -> 3; case 1 -> 2; case 2 -> 1; default -> 4; };
     }
 
     private static int index(int mode) {
@@ -689,6 +761,14 @@ final class NativeControlPanelAdapter {
             preferences.getLong("panel_heartbeat", -1), SystemClock.elapsedRealtime());
     }
 
+    private boolean isSmartRoutingStandbyDetail(View detail) throws ReflectiveOperationException {
+        if (!active() || detail == null) return false;
+        return NativeControlWire.isSmartRoutingStandbyTarget(detailAddress(detail),
+            preferences.getString("address", ""), preferences.getBoolean("enabled", false),
+            preferences.getBoolean("native_connected", false),
+            preferences.getBoolean("smart_routing_awake", false));
+    }
+
     private boolean isBoundConnectedDetail(View detail) throws ReflectiveOperationException {
         if (!active()) return false;
         String target = detailAddress(detail);
@@ -698,8 +778,14 @@ final class NativeControlPanelAdapter {
     }
 
     private void applyControlAvailability(View detail) throws ReflectiveOperationException {
-        if (isDisconnectedDetail(detail)) applyControlAvailability(detail, true, false);
-        else if (isBoundConnectedDetail(detail)) applyControlAvailability(detail, false, true);
+        if (isSmartRoutingStandbyDetail(detail)) {
+            applyControlAvailability(detail, true, false);
+            applySelectCardAvailability(detail, "anc_select_card", detail.getContext().getPackageName(), true, true, false);
+        } else if (isDisconnectedDetail(detail)) {
+            applyControlAvailability(detail, true, false);
+        } else if (isBoundConnectedDetail(detail)) {
+            applyControlAvailability(detail, false, true);
+        }
     }
 
     private void applyControlAvailability(View detail, boolean disconnected, boolean ancEnabled) {

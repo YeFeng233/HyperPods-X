@@ -15,11 +15,13 @@ class NativeControlReceiver : BroadcastReceiver() {
         val age = SystemClock.elapsedRealtime() - intent.getLongExtra("created", -1)
         if (age !in 0..2_000) return
         val state = DeviceRepository.state.value
-        if (!state.connected || state.controlRefreshUntil != 0L ||
+        val canWake = state.canWakeControl
+        if ((!state.connected && !canWake) || state.controlRefreshUntil != 0L ||
             !state.address.equals(intent.getStringExtra("address"), true)) return
         val value = intent.getIntExtra("value", -1)
         when (intent.getStringExtra("command")) {
-            "anc" -> if (HeadsetModels.nativeControls(state.model) && value in 1..4 && 0x0d in state.controls && 0x0d !in state.pending) {
+            "anc" -> if (HeadsetModels.nativeControls(state.model) && value in 1..4 &&
+                (0x0d in state.controls || canWake) && (0x0d !in state.pending || canWake)) {
                 DeviceRepository.log("Native panel ANC request: $value")
                 PodsService.setControl(0x0d, value)
             }

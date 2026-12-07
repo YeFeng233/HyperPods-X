@@ -28,9 +28,11 @@ class PodsService: Service() {
         // BluetoothA2dp.ACTION_ACTIVE_DEVICE_CHANGED is hidden from the public SDK.
         private const val A2DP_ACTIVE_DEVICE_CHANGED="android.bluetooth.a2dp.profile.action.ACTIVE_DEVICE_CHANGED"
         fun setControl(id:Int,value:Int) {
-            val current=DeviceRepository.state.value.controls[id].orEmpty()
+            val state = DeviceRepository.state.value
+            val current = state.controls[id] ?: state.cachedControls[id].orEmpty()
             instance?.control?.enqueue(id,Controls.valuesForWrite(id,value,current)) ?: DeviceRepository.message(R.string.connect_earbuds_first)
         }
+        fun wakeForStealth() { instance?.smartRouting?.onWakeRequest(false, null, 0) }
         internal fun enqueueBridgeNoiseMode(state: PodsState, mode: Int): ControlCommands.Admission {
             val session = instance?.control ?: return ControlCommands.Admission.Rejected(ControlCommands.Rejection.NOT_CONNECTED)
             val id = ControlCommands.MODE
@@ -62,12 +64,14 @@ class PodsService: Service() {
             instance?.control?.enqueue(0x24,current.toMutableList().also{it[1]=if(flipped)2 else 3})
         }
     }
+    private val wakePolicy = OnDemandRoutingPolicy()
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private lateinit var control:ControlSession
     private val controlListener=object:ControlSession.Listener {
         override fun onOpened(wasReadback:Boolean) {
             lidHandler.post{connectionCardShown=wasReadback;batteriesReady=false}
             conversation.connected()
+            smartRouting.onControlOpened()
             spatial.controlOpened(wasReadback)
         }
         override fun onEvent(event:Event,session:Long)=this@PodsService.onEvent(event,session)
@@ -167,6 +171,10 @@ class PodsService: Service() {
                 if(!device?.address.equals(DeviceRepository.state.value.address,true))return
                 headsetReady=intent.getIntExtra(BluetoothProfile.EXTRA_STATE,0)==BluetoothProfile.STATE_CONNECTED
                 updateAudioProfileState()
+            } else if(intent.action==Intent.ACTION_SCREEN_OFF) {
+                if(::smartRouting.isInitialized) smartRouting.onScreenOff()
+            } else if(intent.action==Intent.ACTION_SCREEN_ON) {
+                if(::smartRouting.isInitialized) smartRouting.onScreenOn()
             }
         }
     }
@@ -186,6 +194,9 @@ class PodsService: Service() {
                     }
                 }
             },
+            onWakeRequest = { takeOver, command, value ->
+                if (::smartRouting.isInitialized) smartRouting.onWakeRequest(takeOver, command, value)
+            },
         )
         popup=PopupController(this){preview,island,onResult->hubClient.requestPopup(preview,island,onResult)}
         earDetection=EarDetectionController(this)
@@ -193,19 +204,34 @@ class PodsService: Service() {
         updateNotificationChannels()
         startForeground(10,notification(strings(R.string.connecting_airpods)))
         DeviceRepository.update{it.copy(running=true,message="",messageCode=0,messageControl=null,messageText=text(""))}
-        control=ControlSession(this,scope,hubClient,controlListener)
+        control=ControlSession(
+            this,
+            scope,
+            hubClient,
+            controlListener,
+            wakePolicy = wakePolicy,
+            setAudioGate = { mode -> spatial.setAudioGate(mode) },
+            onPageFailed = { if (::smartRouting.isInitialized) smartRouting.onPageFailed() },
+        )
         spatial=SpatialAudio(this,write={packet->control.write(packet)},restartControl={control.restartForReadback()},
             usesNativeControl={control.usesNativeSocket})
         smartRouting=SmartRoutingController(this,scope,write={packet->control.write(packet)},
             setAudioRoute={connect->spatial.setAudioRoute(connect)},
             isAudioConnected={isAudioRouteConnected()},
             showYieldIsland={peerName->hubClient.showSmartRoutingIsland(peerName)},
-            dismissYieldIsland={hubClient.dismissSmartRoutingIsland()})
+            dismissYieldIsland={hubClient.dismissSmartRoutingIsland()},
+            wakePolicy = wakePolicy,
+            setAudioGate = { mode -> spatial.setAudioGate(mode) },
+            requestWake = { intent, manual, reverse -> control.wakeFor(intent, manual, reverse) },
+            retireStandby = { control.retireStandby() },
+            hasPendingControlWork = { control.hasPendingWork() },
+        )
         spatial.start()
         registerReceiver(systemReceiver,IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply{
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED);addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
             addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
             addAction(A2DP_ACTIVE_DEVICE_CHANGED)
+            addAction(Intent.ACTION_SCREEN_OFF);addAction(Intent.ACTION_SCREEN_ON)
         },RECEIVER_EXPORTED)
         receiverRegistered=true
         control.start()
@@ -245,6 +271,7 @@ class PodsService: Service() {
                 if(event.values.any{it.component in setOf(2,4)&&it.level!=null&&it.connected})lidHandler.post{batteriesReady=true;showConnectionCard()}
             }
             is Event.Control -> {
+                DeviceRepository.rememberControl(event.id, event.value)
                 control.onControl(event,session)
                 if(event.id==0x28)conversation.configured()
                 smartRouting.onControl(event)
@@ -255,7 +282,7 @@ class PodsService: Service() {
                 DeviceRepository.update{it.copy(cardStatus=event.flags)}
             }
             is Event.Information -> {
-                DeviceRepository.update{it.copy(name=event.name,model=event.model,firmware=event.firmware)}
+                DeviceRepository.rememberInformation(event.name,event.model,event.firmware)
                 DeviceRepository.log(strings(R.string.model_firmware_log, event.model, event.firmware))
             }
             is Event.Keys -> {

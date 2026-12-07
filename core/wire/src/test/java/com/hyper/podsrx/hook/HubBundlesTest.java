@@ -254,4 +254,33 @@ public class HubBundlesTest {
         assertFalse(NativeControlWire.shouldSuppressConnectToast("11:22:33:44:55:66", bound, true, true, true));
         assertFalse(NativeControlWire.shouldSuppressConnectToast("", bound, true, true, true));
     }
+
+    @Test public void hubStatePreservesLastHeardAtAcrossParcelTrip() {
+        HubBundles.State state = new HubBundles.State("AA:BB:CC:DD:EE:FF", readings(), HubBundles.LID_OPEN,
+            0x2027, HubBundles.Control.DISCONNECTED, true, true, HubBundles.SCAN_IDLE,
+            10, 8, 12, 8, 999L, 123456L);
+        HubBundles.State read = HubBundles.State.from(parcel(state.toBundle()));
+        assertEquals(123456L, read.lastHeardAt);
+        assertEquals(HubBundles.SCAN_IDLE, read.scanMode);
+    }
+
+    @Test public void audioActivityFilterExcludesSystemSoundsAndNotifications() {
+        assertTrue(BluetoothAudioWire.isTakeoverAudioUsage(1));   // USAGE_MEDIA
+        assertTrue(BluetoothAudioWire.isTakeoverAudioUsage(2));   // USAGE_VOICE_COMMUNICATION
+        assertTrue(BluetoothAudioWire.isTakeoverAudioUsage(3));   // USAGE_VOICE_COMMUNICATION_SIGNALLING
+        assertTrue(BluetoothAudioWire.isTakeoverAudioUsage(14));  // USAGE_GAME
+        assertTrue(BluetoothAudioWire.isTakeoverAudioUsage(16));  // USAGE_ASSISTANT
+        assertFalse(BluetoothAudioWire.isTakeoverAudioUsage(0));  // USAGE_UNKNOWN
+        assertFalse(BluetoothAudioWire.isTakeoverAudioUsage(4));  // USAGE_ALARM
+        assertFalse(BluetoothAudioWire.isTakeoverAudioUsage(5));  // USAGE_NOTIFICATION
+        assertFalse(BluetoothAudioWire.isTakeoverAudioUsage(10)); // USAGE_NOTIFICATION_EVENT
+        assertFalse(BluetoothAudioWire.isTakeoverAudioUsage(13)); // USAGE_ASSISTANCE_SONIFICATION (lock/unlock/click)
+
+        assertTrue(BluetoothAudioWire.isExcludedAudioClientUid(1000, 10099));
+        assertTrue(BluetoothAudioWire.isExcludedAudioClientUid(101000, 10099));
+        assertTrue(BluetoothAudioWire.isExcludedAudioClientUid(10099, 10099));
+        assertTrue(BluetoothAudioWire.isExcludedAudioClientUid(110099, 10099));
+        assertFalse(BluetoothAudioWire.isExcludedAudioClientUid(10250, 10099));
+        assertFalse(BluetoothAudioWire.isExcludedAudioClientUid(-1, 10099));
+    }
 }

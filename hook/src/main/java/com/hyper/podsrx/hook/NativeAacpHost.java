@@ -34,6 +34,7 @@ final class NativeAacpHost {
     private long sequence;
     private volatile boolean closed;
     private volatile boolean allowInternalDisconnect;
+    private volatile boolean standbyAllowed = true;
 
     private static final class Link {
         final BluetoothSocket socket;
@@ -157,14 +158,41 @@ final class NativeAacpHost {
     }
 
     int route(String target) throws ReflectiveOperationException {
+        return route(target, false);
+    }
+
+    int route(String target, boolean allowOnDemand) throws ReflectiveOperationException {
         if (!canConsiderDirect(target)) return HubWire.AACP_WAIT;
         BluetoothManager manager = context.getSystemService(BluetoothManager.class);
         if (manager == null || manager.getAdapter() == null) return HubWire.AACP_WAIT;
         BluetoothDevice device = manager.getAdapter().getRemoteDevice(target);
         if (device.getBondState() != BluetoothDevice.BOND_BONDED) return HubWire.AACP_WAIT;
+        if (allowOnDemand) return HubWire.AACP_DIRECT;
         // Retain the ROM's original model and cloud configuration decision.
         boolean supported = (boolean) supportsL2cap.invoke(null, context, device, "ConnectL2cap");
         return !supported && canConsiderDirect(target) ? HubWire.AACP_DIRECT : HubWire.AACP_WAIT;
+    }
+
+    synchronized boolean retireStandby() {
+        standbyAllowed = false;
+        if (closed || link == null || !link.socket.isConnected()) return true;
+        if (link.owner == null || disconnectDevice == null) return false;
+        Link expected = link;
+        BluetoothDevice device = expected.socket.getRemoteDevice();
+        return expected.owner.post(() -> {
+            synchronized (this) {
+                if (closed || link != expected) return;
+            }
+            try {
+                allowInternalDisconnect = true;
+                disconnectDevice.invoke(expected.owner, device);
+                DiagnosticLog.i(TAG, "Gracefully retired native AACP standby L2CAP");
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                DiagnosticLog.w(TAG, "Retire native AACP standby failed", error);
+            } finally {
+                allowInternalDisconnect = false;
+            }
+        });
     }
 
     private synchronized boolean canConsiderDirect(String target) {
@@ -248,7 +276,7 @@ final class NativeAacpHost {
     }
 
     private synchronized boolean shouldKeepStandbyL2cap(BluetoothDevice device) {
-        if (closed || !ReloadLifecycle.isActive() || allowInternalDisconnect || device == null) return false;
+        if (closed || !ReloadLifecycle.isActive() || allowInternalDisconnect || !standbyAllowed || device == null) return false;
         if (preferences == null
             || !preferences.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false)
             || !preferences.getBoolean("smart_routing", false)) {
@@ -271,6 +299,7 @@ final class NativeAacpHost {
             if (socket.getConnectionType() != BluetoothSocket.TYPE_L2CAP || socket.getRemoteDevice() == null
                 || !address.equalsIgnoreCase(socket.getRemoteDevice().getAddress()) || (int) port.invoke(socket) != Aacp.PSM) return;
             forgetLink();
+            standbyAllowed = true;
             link = new Link(socket, ++sequence);
             send(true, null);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {

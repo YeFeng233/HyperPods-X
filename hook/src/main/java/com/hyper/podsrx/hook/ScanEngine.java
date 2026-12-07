@@ -37,6 +37,7 @@ final class ScanEngine {
         void onLinked();
         boolean bound();
         boolean controlConnected();
+        default boolean smartRoutingStandby() { return false; }
         String address();
     }
 
@@ -47,6 +48,7 @@ final class ScanEngine {
     private static final long REFRESH_MS = 270_000;
     private static final long RETRY_MS = 5000;
     private static final long TICK_MS = 10_000;
+    private static final long DORMANT_BURST_MS = 15_000;
 
     private final Context context;
     private final Listener listener;
@@ -59,6 +61,7 @@ final class ScanEngine {
     private ScanCallback live, box;
     private boolean liveIdle;
     private long liveStartedAt = Long.MIN_VALUE / 2, boxStartedAt = Long.MIN_VALUE / 2;
+    private long lastHeardMs = Long.MIN_VALUE / 2;
     private int starts;
     private final Runnable evaluate = this::evaluate;
     private final Runnable tick = new Runnable() {
@@ -121,7 +124,9 @@ final class ScanEngine {
 
     /** The bound headset was heard; a quiet scan goes back to full duty. */
     void heard() {
-        presence.heard(SystemClock.elapsedRealtime());
+        long now = SystemClock.elapsedRealtime();
+        lastHeardMs = now;
+        presence.heard(now);
         if (live != null && liveIdle) evaluate();
     }
 
@@ -164,7 +169,10 @@ final class ScanEngine {
             stopBox();
         } else {
             BluetoothLeScanner scanner = adapter.getBluetoothLeScanner();
-            boolean idle = presence.shouldIdle(SystemClock.elapsedRealtime(), listener.controlConnected());
+            long now = SystemClock.elapsedRealtime();
+            boolean controlUp = listener.controlConnected();
+            boolean dormantLowPower = !controlUp && listener.smartRoutingStandby() && (now - lastHeardMs >= DORMANT_BURST_MS);
+            boolean idle = dormantLowPower || presence.shouldIdle(now, controlUp);
             if (live != null && liveIdle != idle) stopLive();
             if (scanner != null) {
                 if (live == null) startLive(scanner, idle);

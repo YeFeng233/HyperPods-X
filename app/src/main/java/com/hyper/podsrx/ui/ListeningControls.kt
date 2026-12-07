@@ -105,7 +105,8 @@ internal fun ListeningControls(
                 SettingsCatalog.listeningChoices.forEach { choice ->
                     val label = strings(choice.labelRes)
                     val selected = ui.mode == choice.value
-                    val enabled = ui.modeEnabled && (choice.value != 1 || state.controls[0x34]?.firstOrNull() != 2)
+                    val offOpt = (state.controls[0x34] ?: if (state.canWakeControl) state.cachedControls[0x34] else null)?.firstOrNull()
+                    val enabled = ui.modeEnabled && (choice.value != 1 || offOpt != 2)
                     val interaction = remember { MutableInteractionSource() }
                     Column(
                         modifier = Modifier.weight(1f)

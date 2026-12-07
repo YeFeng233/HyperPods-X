@@ -73,9 +73,12 @@ data class PodsState(
     ,val vendorSpoofInstalled: Boolean = false
     ,val localBluetoothMac: String = ""
     ,val smartRoutingState: SmartRoutingSnapshot = SmartRoutingSnapshot()
+    ,val lastHeardElapsedMs: Long = 0L
+    ,val cachedControls: Map<Int, List<Int>> = emptyMap()
 ) {
     val displayName:String get()=localName.ifBlank{name}
     val headset:HeadsetModels.Model get()=HeadsetModels.of(model,product)
+    val canWakeControl: Boolean get() = running && vendorSpoof && smartRouting && address.isNotBlank()
     /** The hub's link and the scan it runs, for the diagnostics page. */
     fun hubSummary(strings: Strings):String = hub?.let{h->"${hubStatus.resolve(strings)} · "+when(h.scanMode){
         HubBundles.SCAN_LIVE->strings(R.string.scan_live);HubBundles.SCAN_IDLE->strings(R.string.scan_power_saving);else->strings(R.string.scan_stopped)}}?:hubStatus.resolve(strings)
@@ -104,18 +107,27 @@ object DeviceRepository {
         FrameworkBridge.publish()
         foregroundHandler.removeCallbacks(foregroundHeartbeat)
         if (pagesVisible.value > 0) foregroundHandler.postDelayed(foregroundHeartbeat, 5_000)
-        if(visible){PodsService.spatialRefresh();PodsService.refreshHubDiagnostics()}
+        if(visible){PodsService.spatialRefresh();PodsService.refreshHubDiagnostics();PodsService.wakeForStealth()}
     }
     fun initialize(application: Application) {
         app = application
         keys = SecureKeys(app)
         val p = app.getSharedPreferences("app", Context.MODE_PRIVATE)
-        update { it.copy(address = p.getString("address", "")!!, name = p.getString("name", "AirPods")!!,
+        val addr = p.getString("address", "")!!
+        val savedModel = p.getString("model", "").orEmpty()
+        val cached = buildMap {
+            val anc = p.getInt("cached_anc_$addr", 0)
+            if (anc in 1..4) put(0x0d, listOf(anc))
+            val off = p.getInt("cached_off_$addr", 0)
+            if (off in 1..2) put(0x34, listOf(off))
+        }
+        update { it.copy(address = addr, name = p.getString("name", "AirPods")!!, model = savedModel,
             popupEnabled = p.getBoolean("popup",true), earAutomation = p.getBoolean("earAutomation",false),connectionPopup=p.getBoolean("connectionPopup",true),autoConnect=p.getBoolean("autoConnect",true),nativePopup=p.getBoolean("nativePopup",true),batteryAlerts=p.getBoolean("batteryAlerts",true),product=p.getInt("product",-1),
             externalBridgeEnabled = p.getBoolean(EXTERNAL_BRIDGE_ENABLED, false),
             statusBarBattery = p.getBoolean("statusBarBattery", true),
             vendorSpoof = p.getBoolean("vendorSpoof", false),
-            smartRouting = p.getBoolean("smartRouting", false)) }
+            smartRouting = p.getBoolean("smartRouting", false),
+            cachedControls = cached) }
         // The case advertises its status even with the lid closed, so readings are never restored from disk.
         app.deleteSharedPreferences("battery_history")
     }
@@ -237,6 +249,20 @@ object DeviceRepository {
         if(state.value.product==id)return
         app.getSharedPreferences("app",0).edit().putInt("product",id).apply();update{it.copy(product=id)};FrameworkBridge.publish()
     }
+    fun rememberInformation(name: String, model: String, firmware: String) {
+        if (model.isNotBlank()) app.getSharedPreferences("app", Context.MODE_PRIVATE).edit().putString("model", model).apply()
+        update { it.copy(name = name, model = model.ifBlank { it.model }, firmware = firmware.ifBlank { it.firmware }) }
+    }
+    fun rememberControl(id: Int, values: List<Int>) {
+        if (values.isEmpty()) return
+        val addr = state.value.address
+        if (addr.isNotBlank()) {
+            val editor = app.getSharedPreferences("app", Context.MODE_PRIVATE).edit()
+            if (id == 0x0d && values[0] in 1..4) editor.putInt("cached_anc_$addr", values[0]).apply()
+            else if (id == 0x34 && values[0] in 1..2) editor.putInt("cached_off_$addr", values[0]).apply()
+        }
+        update { it.copy(cachedControls = it.cachedControls + (id to values)) }
+    }
     fun setEarAutomation(enabled:Boolean) {
         app.getSharedPreferences("app",0).edit().putBoolean("earAutomation",enabled).apply(); update{it.copy(earAutomation=enabled)}
         PodsService.earAutomationChanged()
@@ -262,7 +288,8 @@ object DeviceRepository {
         val readings=h.readings.mapValues{it.value.copy(updated=it.value.updated+offset)}
         update{it.copy(hub=h,batteries=if(h.address.equals(it.address,true))readings else it.batteries,
             lidOpen=when(h.lid){HubBundles.LID_OPEN->true;HubBundles.LID_CLOSED->false;else->null},
-            broadcasts=h.broadcasts,trustedBroadcasts=h.trusted,proximityCandidates=h.candidates,identityMatches=h.matches)}
+            broadcasts=h.broadcasts,trustedBroadcasts=h.trusted,proximityCandidates=h.candidates,identityMatches=h.matches,
+            lastHeardElapsedMs=if(h.address.equals(it.address,true) && h.lastHeardAt > 0L) h.lastHeardAt else it.lastHeardElapsedMs)}
         if(h.product>=0)product(h.product)
         saveDiagnostics()
     }
@@ -287,6 +314,14 @@ object DeviceRepository {
                 .put("pending",s.pending.joinToString(",")).put("message",s.message).put("log",s.log.joinToString("\n"))
                 .put("adaptiveTarget",s.adaptiveTarget)
                 .put("controlRefreshUntil",s.controlRefreshUntil)
+                .put("vendorSpoof",s.vendorSpoof).put("vendorSpoofInstalled",s.vendorSpoofInstalled)
+                .put("smartRouting",s.smartRouting)
+                .put("smartRoutingState",JSONObject()
+                    .put("ownsConnection",s.smartRoutingState.ownsConnection)
+                    .put("remotePeerCount",s.smartRoutingState.remotePeerCount)
+                    .put("audioSourceState",s.smartRoutingState.audioSourceState)
+                    .put("yieldedToPeer",s.smartRoutingState.yieldedToPeer))
+                .put("lastHeardElapsedMs",s.lastHeardElapsedMs)
                 .put("hubStatus",s.hubStatus.resolve(strings)).put("hub",s.hub?.let{hubDiagnostic(it)})
                 .put("hostCapabilities",JSONObject(s.hostCapabilities.mapValues{JSONObject(it.value)}))
     }

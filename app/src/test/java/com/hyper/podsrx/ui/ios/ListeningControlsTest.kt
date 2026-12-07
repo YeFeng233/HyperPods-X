@@ -417,4 +417,60 @@ class ListeningControlsTest {
         assertEquals(71, ui.strength)
         assertNull(nextListeningTarget(intent, updated))
     }
+
+    @Test fun dormantSmartRoutingShowsCachedModeAsInteractiveAndQueuesIntent() {
+        val dormant = PodsState(
+            address = "AA:BB:CC:DD:EE:FF",
+            running = true,
+            connected = false,
+            vendorSpoof = true,
+            smartRouting = true,
+            cachedControls = mapOf(0x0d to listOf(3), 0x34 to listOf(2)),
+        )
+        val ui = listeningPresentation(dormant, strings = strings)
+        assertTrue(ui.modeEnabled)
+        assertEquals(3, ui.mode)
+        assertTrue(1 in ui.hiddenModes)
+
+        var intent = requestListeningMode(ListeningIntentState(), 2)
+        val target = nextListeningTarget(intent, dormant)
+        assertNotNull(target)
+        assertEquals(0x0d, target!!.control)
+        assertEquals(2, target.value)
+        intent = syncListeningIntent(startListeningTarget(intent, target), dormant)
+        assertTrue(intent.hasWork)
+        assertEquals(0, intent.modeFailure)
+    }
+
+    @Test fun queuedModeCanBeOverriddenBeforePendingAndStaysInteractiveBeforeReadback() {
+        val waking = PodsState(
+            address = "AA:BB:CC:DD:EE:FF",
+            running = true,
+            connected = false,
+            vendorSpoof = true,
+            smartRouting = true,
+            cachedControls = mapOf(0x0d to listOf(3)),
+        )
+        var intent = requestListeningMode(ListeningIntentState(), 2)
+        val first = nextListeningTarget(intent, waking)!!
+        intent = startListeningTarget(intent, first)
+        assertEquals(2, intent.inFlight?.target?.value)
+
+        // User changes mind before L2CAP reports pending -> must immediately dispatch new mode
+        intent = requestListeningMode(intent, 1)
+        val override = nextListeningTarget(intent, waking)
+        assertNotNull(override)
+        assertEquals(1, override!!.value)
+        intent = startListeningTarget(intent, override)
+        assertEquals(1, intent.inFlight?.target?.value)
+
+        // Connected before initial 0x0d report arrives -> stays interactive via cachedControls
+        val preReadback = waking.copy(connected = true, controls = emptyMap())
+        val ui = listeningPresentation(preReadback, intent = intent, strings = strings)
+        assertTrue(ui.modeEnabled)
+        assertEquals(1, ui.mode)
+
+        val fresh = requestListeningMode(ListeningIntentState(), 4)
+        assertEquals(4, nextListeningTarget(fresh, preReadback)?.value)
+    }
 }

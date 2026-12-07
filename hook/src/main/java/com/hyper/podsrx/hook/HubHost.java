@@ -16,6 +16,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.AudioPlaybackConfiguration;
 import android.os.Binder;
@@ -65,6 +66,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     private final int appUid;
     private final int milinkUid;
     private final int soundSettingsUid;
+    private final int systemUiUid;
     private final KeyVault keys;
     private final ScanEngine scan;
     private final AdvertisementParser parser = new AdvertisementParser();
@@ -95,6 +97,8 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     private IBinder.DeathRecipient death;
     private PendingIntent popupCredential, controlTarget;
     private long controlLostAt;
+    private long lastHeardAt;
+    private long lastPanelWakeAt;
     private boolean closed;
 
     /** Rebuilt on every change and never mutated; binder threads read it without a lock. */
@@ -107,6 +111,8 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     private AudioManager.OnModeChangedListener audioModeListener;
     private boolean lastMusicActive;
     private int lastAudioMode = AudioManager.MODE_NORMAL;
+    private Method audioConfigIsActive;
+    private Method audioConfigClientUid;
 
     static HubHost install(HyperPodsModule module, Context context, SharedPreferences preferences) throws Exception {
         HubHost host = new HubHost(context, preferences);
@@ -178,6 +184,10 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         try { soundSettings = context.getPackageManager().getPackageUid(HubWire.SOUND_SETTINGS, 0); }
         catch (PackageManager.NameNotFoundException absent) { soundSettings = -1; }
         soundSettingsUid = soundSettings;
+        int systemUi;
+        try { systemUi = context.getPackageManager().getPackageUid("com.android.systemui", 0); }
+        catch (PackageManager.NameNotFoundException absent) { systemUi = -1; }
+        systemUiUid = systemUi;
         keys = new KeyVault(context);
         address = preferences.getString("address", "");
         if (address.isEmpty()) address = keys.address();
@@ -206,6 +216,10 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
 
     @Override public synchronized boolean controlConnected() {
         return callback != null && control.connected;
+    }
+
+    @Override public boolean smartRoutingStandby() {
+        return !controlConnected() && isSmartRoutingEnabled();
     }
 
     @Override public String address() { return address; }
@@ -281,7 +295,8 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         module.hook(call).intercept(chain -> {
             Object method = chain.getArg(0);
             if (!ReloadLifecycle.isActive() ||
-                    (!HubWire.STATE_METHOD.equals(method) && !HubWire.SPATIAL_MODE_METHOD.equals(method))) {
+                    (!HubWire.STATE_METHOD.equals(method) && !HubWire.SPATIAL_MODE_METHOD.equals(method)
+                        && !HubWire.WAKE_CONTROL_METHOD.equals(method))) {
                 return chain.proceed();
             }
             try {
@@ -289,6 +304,11 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                 int uid = Binder.getCallingUid();
                 if (hub == null || !hub.mayRead(uid)) return null;
                 if (HubWire.STATE_METHOD.equals(method)) return hub.state.toBundle();
+                if (HubWire.WAKE_CONTROL_METHOD.equals(method)) {
+                    Bundle response = new Bundle();
+                    response.putBoolean("accepted", hub.requestPanelStealthWake((String) chain.getArg(1)));
+                    return response;
+                }
                 ContentProvider endpoint = (ContentProvider) chain.getThisObject();
                 Bundle request = (Bundle) chain.getArg(2);
                 if (uid % PER_USER_RANGE != Process.SYSTEM_UID || request == null ||
@@ -357,15 +377,20 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
 
     @Override public void proximity(Proximity status, long capturedAt, String source) {
         scan.heard();
-        synchronized (this) { product = status.getModelId(); }
+        long now = SystemClock.elapsedRealtime();
+        synchronized (this) {
+            product = status.getModelId();
+            lastHeardAt = now;
+        }
         if (!lid.observe(status.getLidOpen(), capturedAt, source)) return;
-        synchronized (this) { ledger.apply(status.getBatteries(), status.getPrecise(), false, SystemClock.elapsedRealtime()); }
+        synchronized (this) { ledger.apply(status.getBatteries(), status.getPrecise(), false, now); }
         alert();
     }
 
     @Override public void caseStatus(List<Battery> values, String source) {
         scan.heard();
         long now = SystemClock.elapsedRealtime();
+        synchronized (this) { lastHeardAt = now; }
         if (!caseThrottle.admit(values, now)) return;
         DiagnosticLog.i(TAG, "Case status " + source + ": " + describe(values));
         synchronized (this) { ledger.apply(values, true, false, now); }
@@ -480,7 +505,10 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         publish();
     }
 
-    @Override public void onLinked() {}
+    @Override public void onLinked() {
+        synchronized (this) { lastHeardAt = SystemClock.elapsedRealtime(); }
+        publish();
+    }
 
     // Popups
 
@@ -558,7 +586,8 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             int lidState = open == null ? HubBundles.LID_UNKNOWN : open ? HubBundles.LID_OPEN : HubBundles.LID_CLOSED;
             int model = product >= 0 ? product : preferences.getInt("panel_product", -1);
             next = new HubBundles.State(address, ledger.getReadings(), lidState, model, control, callback != null, replace,
-                scan.mode(), parser.broadcasts, parser.trusted, parser.candidates, parser.matches, started);
+                scan.mode(), parser.broadcasts, parser.trusted, parser.candidates, parser.matches,
+                started, lastHeardAt, isSmartRoutingEnabled());
             state = next;
         }
         if (Looper.myLooper() == Looper.getMainLooper()) scheduleNotify();
@@ -595,12 +624,16 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         AudioManager manager = context.getSystemService(AudioManager.class);
         if (manager == null) return;
         audio = manager;
-        lastMusicActive = manager.isMusicActive();
+        try { audioConfigIsActive = AudioPlaybackConfiguration.class.getMethod("isActive"); }
+        catch (ReflectiveOperationException ignored) { audioConfigIsActive = null; }
+        try { audioConfigClientUid = AudioPlaybackConfiguration.class.getMethod("getClientUid"); }
+        catch (ReflectiveOperationException ignored) { audioConfigClientUid = null; }
+        lastMusicActive = hasTakeoverPlayback(manager.getActivePlaybackConfigurations(), manager);
         lastAudioMode = manager.getMode();
         AudioManager.AudioPlaybackCallback playback = new AudioManager.AudioPlaybackCallback() {
             @Override public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
                 if (closed || !ReloadLifecycle.isActive()) return;
-                boolean nowActive = manager.isMusicActive();
+                boolean nowActive = hasTakeoverPlayback(configs, manager);
                 if (nowActive == lastMusicActive) return;
                 lastMusicActive = nowActive;
                 if (!isSmartRoutingEnabled()) return;
@@ -612,7 +645,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             boolean enteringCall = nextMode != AudioManager.MODE_NORMAL && lastAudioMode == AudioManager.MODE_NORMAL;
             lastAudioMode = nextMode;
             if (!enteringCall || !isSmartRoutingEnabled()) return;
-            notifyAudioActivity(manager.isMusicActive(), true);
+            notifyAudioActivity(hasTakeoverPlayback(manager.getActivePlaybackConfigurations(), manager), true);
         });
         try {
             manager.registerAudioPlaybackCallback(playback, main);
@@ -626,6 +659,33 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         } catch (RuntimeException error) {
             DiagnosticLog.w(TAG, "Host audio mode monitor unavailable", error);
         }
+    }
+
+    private boolean hasTakeoverPlayback(List<AudioPlaybackConfiguration> configs, AudioManager manager) {
+        if (configs == null || configs.isEmpty()) return false;
+        boolean sawActiveGate = audioConfigIsActive != null;
+        for (AudioPlaybackConfiguration config : configs) {
+            if (config == null) continue;
+            if (sawActiveGate) {
+                try {
+                    if (!Boolean.TRUE.equals(audioConfigIsActive.invoke(config))) continue;
+                } catch (ReflectiveOperationException | RuntimeException ignored) {
+                    sawActiveGate = false;
+                }
+            }
+            if (audioConfigClientUid != null) {
+                try {
+                    Object uid = audioConfigClientUid.invoke(config);
+                    if (uid instanceof Integer value && BluetoothAudioWire.isExcludedAudioClientUid(value, systemUiUid)) {
+                        continue;
+                    }
+                } catch (ReflectiveOperationException | RuntimeException ignored) {}
+            }
+            AudioAttributes attrs = config.getAudioAttributes();
+            if (attrs == null || !BluetoothAudioWire.isTakeoverAudioUsage(attrs.getUsage())) continue;
+            if (sawActiveGate || manager.isMusicActive()) return true;
+        }
+        return false;
     }
 
     private void stopAudioMonitor() {
@@ -648,6 +708,43 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         return !closed && ReloadLifecycle.isActive()
             && preferences.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false)
             && preferences.getBoolean("smart_routing", false);
+    }
+
+    synchronized boolean requestPanelStealthWake(String target) {
+        if (closed || !ReloadLifecycle.isActive() || callback == null || !isSmartRoutingEnabled() || controlConnected()) {
+            return false;
+        }
+        if (target != null && !target.isEmpty() && !target.equalsIgnoreCase(address)) return false;
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastPanelWakeAt < 8_000L) return false;
+        lastPanelWakeAt = now;
+        requestWakeFromHost(false, null, 0);
+        return true;
+    }
+
+    boolean requestAncFromHost(String target, int value) {
+        if (closed || !ReloadLifecycle.isActive() || !isSmartRoutingEnabled() || value < 1 || value > 4) return false;
+        if (target == null || !target.equalsIgnoreCase(address)) return false;
+        synchronized (this) {
+            if (callback == null) return false;
+        }
+        requestWakeFromHost(false, "anc", value);
+        return true;
+    }
+
+    void requestWakeFromHost(boolean takeOver) {
+        requestWakeFromHost(takeOver, null, 0);
+    }
+
+    void requestWakeFromHost(boolean takeOver, String command, int value) {
+        if (!isSmartRoutingEnabled()) return;
+        Bundle payload = new Bundle();
+        payload.putBoolean(HubWire.EXTRA_WAKE_TAKEOVER, takeOver);
+        if (command != null && !command.isEmpty()) {
+            payload.putString(HubWire.EXTRA_COMMAND, command);
+            payload.putInt(HubWire.EXTRA_CONTROL_VALUE, value);
+        }
+        callApp(HubWire.ON_WAKE_REQUEST, payload);
     }
 
     private void notifyAudioActivity(boolean musicActive, boolean enteringCall) {
@@ -793,8 +890,17 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             }
             case HubWire.SET_ALIAS:
                 return setAlias(HubBundles.Alias.from(request), response);
-            case HubWire.AACP_ROUTE:
-                response.putInt("route", nativeAacp == null ? HubWire.AACP_WAIT : nativeAacp.route(request.getString("address", "")));
+            case HubWire.AACP_ROUTE: {
+                boolean allowOnDemand = request.getBoolean(HubWire.EXTRA_ON_DEMAND, false);
+                response.putInt("route", nativeAacp == null ? HubWire.AACP_WAIT
+                    : nativeAacp.route(request.getString("address", ""), allowOnDemand));
+                return HubWire.OK;
+            }
+            case HubWire.RETIRE_STANDBY:
+                if (nativeAacp != null && !nativeAacp.retireStandby()) return HubWire.FAILED;
+                return HubWire.OK;
+            case HubWire.WAKE_FOR_CONTROL:
+                requestWakeFromHost(request.getBoolean(HubWire.EXTRA_WAKE_TAKEOVER, false));
                 return HubWire.OK;
             case HubWire.WRITE_AACP:
                 return nativeAacp != null && nativeAacp.write(HubBundles.AacpPacket.from(request)) ? HubWire.OK : HubWire.FAILED;

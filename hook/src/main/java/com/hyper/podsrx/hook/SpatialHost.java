@@ -79,7 +79,8 @@ final class SpatialHost extends Binder {
     private boolean avrcpReady;
     private boolean pendingVolumeSync;
     private int volumeSyncEpoch;
-    private volatile boolean audioRouteYielded;
+    private volatile int audioGateMode = SpatialWire.GATE_ALLOW;
+    private final ThreadLocal<Boolean> internalProfileAction = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private final Runnable announceChange = this::announceChange;
 
     static SpatialHost install(Context context, SharedPreferences config)
@@ -134,6 +135,14 @@ final class SpatialHost extends Binder {
                         HubWire.HOST.equals(getSentFromPackage()) ||
                         "com.xiaomi.bluetooth".equals(getSentFromPackage()))) {
                 setFixedFromSystem(intent.getStringExtra("address"), intent.getBooleanExtra("enabled", false));
+            }
+        }
+    };
+    private final BroadcastReceiver hubReadyReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context receiverContext, Intent intent) {
+            if (closed || !ReloadLifecycle.isActive()) return;
+            if (HubWire.READY.equals(intent.getAction())) {
+                Compatibility.hubStarted(SystemClock.elapsedRealtime());
             }
         }
     };
@@ -194,6 +203,8 @@ final class SpatialHost extends Binder {
             main, Context.RECEIVER_EXPORTED);
         context.registerReceiver(renderPreference, new IntentFilter(BluetoothAudioWire.SET_FIXED), null,
             main, Context.RECEIVER_EXPORTED);
+        context.registerReceiver(hubReadyReceiver, new IntentFilter(HubWire.READY), null,
+            main, Context.RECEIVER_EXPORTED);
         IntentFilter routeFilter = new IntentFilter(ACTIVE_DEVICE_CHANGED);
         routeFilter.addAction(CODEC_CHANGED);
         routeFilter.addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);
@@ -247,7 +258,7 @@ final class SpatialHost extends Binder {
         if (!address.equals(target)) {
             BluetoothAudioNative.setEnabled(false);
             stopTracking();
-            audioRouteYielded = false;
+            audioGateMode = SpatialWire.GATE_ALLOW;
             address = target;
             attempted = "";
             fixed = preferences.getBoolean(BluetoothAudioWire.FIXED_PREFERENCE + ":" + address, false);
@@ -436,6 +447,13 @@ final class SpatialHost extends Binder {
             boolean ok = setAudioRoute(target, connect);
             return status(ok, ok ? 0 : R.string.hook_audio_request_failed);
         }
+        if (operation == SpatialWire.AUDIO_GATE) {
+            int mode = request.getInt("mode", SpatialWire.GATE_ALLOW);
+            audioGateMode = (mode >= SpatialWire.GATE_ALLOW && mode <= SpatialWire.GATE_BLOCK_STEALTH_CONTROL)
+                ? mode : SpatialWire.GATE_ALLOW;
+            DiagnosticLog.i(TAG, "Updated Smart Routing audio gate mode=" + audioGateMode);
+            return status(true, 0);
+        }
         if (operation != SpatialWire.QUERY) return status(false, R.string.hook_unknown_bridge_command);
         int nativeStatus = BluetoothAudioNative.status();
         Bundle response = status(true, available ? 0 : unavailableStatus());
@@ -483,12 +501,19 @@ final class SpatialHost extends Binder {
             return false;
         }
         if (connect) {
-            audioRouteYielded = false;
+            audioGateMode = SpatialWire.GATE_ALLOW;
         } else {
-            audioRouteYielded = true;
+            audioGateMode = SpatialWire.GATE_BLOCK_YIELDED;
         }
-        boolean a2dpOk = applyProfileRoute(profile, BluetoothProfile.A2DP, device, connect, "A2DP");
-        boolean hfpOk = applyProfileRoute(headsetProfile, BluetoothProfile.HEADSET, device, connect, "HFP");
+        boolean a2dpOk;
+        boolean hfpOk;
+        internalProfileAction.set(Boolean.TRUE);
+        try {
+            a2dpOk = applyProfileRoute(profile, BluetoothProfile.A2DP, device, connect, "A2DP");
+            hfpOk = applyProfileRoute(headsetProfile, BluetoothProfile.HEADSET, device, connect, "HFP");
+        } finally {
+            internalProfileAction.set(Boolean.FALSE);
+        }
         if (connect && (a2dpOk || hfpOk)) {
             pendingVolumeSync = true;
             try {
@@ -507,16 +532,33 @@ final class SpatialHost extends Binder {
     synchronized boolean shouldBlockIncomingAudioProfile(BluetoothDevice device, boolean outgoing) {
         if (closed || !ReloadLifecycle.isActive() || device == null || address.isEmpty()) return false;
         if (!address.equalsIgnoreCase(device.getAddress())) return false;
+        if (Boolean.TRUE.equals(internalProfileAction.get())) return false;
+        int gate = audioGateMode;
+        if (gate == SpatialWire.GATE_BLOCK_STEALTH_CONTROL) {
+            DiagnosticLog.i(TAG, "Blocked profile admission during stealth AACP control (outgoing=" + outgoing + ")");
+            return true;
+        }
         if (outgoing) {
-            if (audioRouteYielded) {
-                audioRouteYielded = false;
+            if (gate == SpatialWire.GATE_BLOCK_YIELDED) {
+                audioGateMode = SpatialWire.GATE_ALLOW;
                 DiagnosticLog.i(TAG, "Cleared Smart Routing yield guard for outgoing profile connect");
             }
             return false;
         }
-        if (!audioRouteYielded) return false;
+        if (gate != SpatialWire.GATE_BLOCK_YIELDED) return false;
         DiagnosticLog.i(TAG, "Blocked AirPods standby incoming audio profile reconnect while yielded");
         return true;
+    }
+
+    synchronized boolean shouldBlockExplicitProfileConnect(BluetoothDevice device) {
+        if (closed || !ReloadLifecycle.isActive() || device == null || address.isEmpty()) return false;
+        if (!address.equalsIgnoreCase(device.getAddress())) return false;
+        if (Boolean.TRUE.equals(internalProfileAction.get())) return false;
+        if (audioGateMode == SpatialWire.GATE_BLOCK_STEALTH_CONTROL) {
+            DiagnosticLog.i(TAG, "Blocked explicit profile connect during stealth AACP control");
+            return true;
+        }
+        return false;
     }
 
     synchronized void onAvrcpConnected(Object service, BluetoothDevice device) {
@@ -559,7 +601,7 @@ final class SpatialHost extends Binder {
                 scheduleAvrcpVolumeSync(device, PLAYING_SYNC_DELAY_MS);
             }
         } else if (BluetoothDevice.ACTION_ACL_DISCONNECTED.equals(action) && matches) {
-            audioRouteYielded = false;
+            audioGateMode = SpatialWire.GATE_ALLOW;
             pendingVolumeSync = false;
             avrcpReady = false;
             cancelAvrcpVolumeSync();
@@ -830,6 +872,7 @@ final class SpatialHost extends Binder {
         config.unregisterOnSharedPreferenceChangeListener(configListener);
         try { context.unregisterReceiver(bridge); } catch (IllegalArgumentException ignored) {}
         try { context.unregisterReceiver(renderPreference); } catch (IllegalArgumentException ignored) {}
+        try { context.unregisterReceiver(hubReadyReceiver); } catch (IllegalArgumentException ignored) {}
         try { context.unregisterReceiver(routes); } catch (IllegalArgumentException ignored) {}
         audio.removeOnModeChangedListener(modeListener);
         audio.unregisterAudioDeviceCallback(devices);

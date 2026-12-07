@@ -484,7 +484,7 @@ private fun LazyListScope.ConnectionSettings(state: PodsState, onConnect: () -> 
                 enabled = state.vendorSpoof,
                 onChange = DeviceRepository::setSmartRouting,
             )
-            if (state.connected && state.vendorSpoof && state.smartRouting) {
+            if (state.address.isNotBlank() && state.vendorSpoof && state.smartRouting) {
                 RowItem(strings(R.string.smart_routing_take_over)) {
                     PodsService.smartRoutingTakeOver(reverse = state.smartRoutingState.blockedByReverse)
                 }

@@ -352,7 +352,7 @@ private fun LazyListScope.connectionSettings(state: PodsState, onConnect: () -> 
     val multipointKeys = buildList {
         add("vendorSpoof")
         add("smartRouting")
-        if (state.connected && state.vendorSpoof && state.smartRouting) add("takeOver")
+        if (state.address.isNotBlank() && state.vendorSpoof && state.smartRouting) add("takeOver")
     }
     miuixGroupedItems("multipoint", multipointKeys, title = "多设备无缝切换") { key ->
         when (key) {
