@@ -33,7 +33,7 @@ class PodsService: Service() {
             val values = Controls.valuesForWrite(id, value, current).toIntArray()
             instance?.hubClient?.setControl(id, values) ?: DeviceRepository.message(R.string.connect_earbuds_first)
         }
-        fun wakeForStealth() { instance?.smartRouting?.onWakeRequest(false, null, 0) }
+        fun wakeForStealth() { instance?.hubClient?.stealthWake() }
         internal fun enqueueBridgeNoiseMode(state: PodsState, mode: Int): ControlCommands.Admission {
             val client = instance?.hubClient ?: return ControlCommands.Admission.Rejected(ControlCommands.Rejection.NOT_CONNECTED)
             if (!state.connected) return ControlCommands.Admission.Rejected(ControlCommands.Rejection.NOT_CONNECTED)
@@ -55,7 +55,7 @@ class PodsService: Service() {
         fun spatialRecenter(){instance?.spatial?.recenter()}
         fun spatialMode(mode:SpatialMode){instance?.spatial?.selectMode(mode)?:DeviceRepository.message(R.string.connect_earbuds_first)}
         fun syncConfig(){instance?.hubClient?.syncConfig()}
-        fun smartRoutingTakeOver(reverse: Boolean = false){instance?.smartRouting?.takeOver(manual = true, reverse = reverse)}
+        fun smartRoutingTakeOver(reverse: Boolean = false){instance?.hubClient?.smartRoutingTakeOver(reverse)}
         fun previewSmartRoutingIsland(peerName: String? = "iPhone", dismiss: Boolean = false) {
             val hub = instance?.hubClient ?: return
             if (dismiss) hub.dismissSmartRoutingIsland() else hub.showSmartRoutingIsland(peerName)
@@ -67,7 +67,6 @@ class PodsService: Service() {
             instance?.hubClient?.setCallControl(current.toMutableList().also{it[1]=if(flipped)2 else 3}.toIntArray())
         }
     }
-    private val wakePolicy = OnDemandRoutingPolicy()
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val lidHandler=Handler(Looper.getMainLooper())
     /** The hub follows the lid and selects where its opening is presented. */
@@ -121,7 +120,6 @@ class PodsService: Service() {
     private var receiverRegistered=false
     private lateinit var popup:PopupController
     private lateinit var spatial:SpatialAudio
-    private lateinit var smartRouting:SmartRoutingController
     private lateinit var hubClient:HubClient
     private val systemReceiver=object:BroadcastReceiver() {
         override fun onReceive(context:Context,intent:Intent) {
@@ -134,12 +132,9 @@ class PodsService: Service() {
                 audioStateKnown=true
                 audioReady=connected
                 updateAudioProfileState()
-                if(connected) smartRouting.onAudioRouteConnected() else smartRouting.onAudioRouteDisconnected()
                 spatial.refreshNow()
                 showConnectionCard()
             } else if(intent.action==A2DP_ACTIVE_DEVICE_CHANGED) {
-                val device=intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE,BluetoothDevice::class.java)
-                if(device?.address.equals(DeviceRepository.state.value.address,true)) smartRouting.onAudioRouteActive()
                 // The spatial route follows the active output.
                 spatial.refreshNow()
             } else if(intent.action==BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED) {
@@ -147,10 +142,6 @@ class PodsService: Service() {
                 if(!device?.address.equals(DeviceRepository.state.value.address,true))return
                 headsetReady=intent.getIntExtra(BluetoothProfile.EXTRA_STATE,0)==BluetoothProfile.STATE_CONNECTED
                 updateAudioProfileState()
-            } else if(intent.action==Intent.ACTION_SCREEN_OFF) {
-                if(::smartRouting.isInitialized) smartRouting.onScreenOff()
-            } else if(intent.action==Intent.ACTION_SCREEN_ON) {
-                if(::smartRouting.isInitialized) smartRouting.onScreenOn()
             }
         }
     }
@@ -159,20 +150,6 @@ class PodsService: Service() {
         hubClient=HubClient(
             this,
             ::lid,
-            onAudioActivity = { musicActive, enteringCall ->
-                if (::smartRouting.isInitialized) smartRouting.onHostAudioActivity(musicActive, enteringCall)
-            },
-            onSmartRoutingReverse = {
-                lidHandler.post {
-                    if (::smartRouting.isInitialized) {
-                        DeviceRepository.log("SmartRouting island reverse button tapped")
-                        smartRouting.takeOver(manual = true, reverse = true)
-                    }
-                }
-            },
-            onWakeRequest = { takeOver, command, value ->
-                if (::smartRouting.isInitialized) smartRouting.onWakeRequest(takeOver, command, value)
-            },
             onAacpPacket = ::onHostAacpPacket,
         )
         popup=PopupController(this){preview,island,onResult->hubClient.requestPopup(preview,island,onResult)}
@@ -181,26 +158,13 @@ class PodsService: Service() {
         DeviceRepository.update{it.copy(running=true,message="",messageCode=0,messageControl=null,messageText=text(""))}
         spatial=SpatialAudio(this,write={packet->hubClient.writeAacpPacket(packet)},restartControl={hubClient.reconnect()},
             usesNativeControl={true})
-        smartRouting=SmartRoutingController(this,scope,write={packet->hubClient.writeAacpPacket(packet)},
-            setAudioRoute={connect->spatial.setAudioRoute(connect)},
-            isAudioConnected={isAudioRouteConnected()},
-            showYieldIsland={peerName->hubClient.showSmartRoutingIsland(peerName)},
-            dismissYieldIsland={hubClient.dismissSmartRoutingIsland()},
-            wakePolicy = wakePolicy,
-            setAudioGate = { mode -> spatial.setAudioGate(mode) },
-            requestWake = { _, _, _ -> false },
-            retireStandby = { hubClient.retireStandby() },
-            hasPendingControlWork = { DeviceRepository.state.value.pending.isNotEmpty() },
-        )
         spatial.start()
         scope.launch {
             var wasConnected = false
             DeviceRepository.state.map { it.connected }.distinctUntilChanged().collect { nowConnected ->
                 if (nowConnected && !wasConnected) {
-                    smartRouting.onControlOpened()
                     spatial.controlOpened(false)
                 } else if (!nowConnected && wasConnected) {
-                    smartRouting.disconnected()
                     spatial.disconnected(false)
                 }
                 wasConnected = nowConnected
@@ -258,7 +222,6 @@ class PodsService: Service() {
             }
             is Event.Control -> {
                 DeviceRepository.rememberControl(event.id, event.value)
-                smartRouting.onControl(event)
             }
             is Event.Equalizer -> Unit
             is Event.CardStatus -> {
@@ -281,17 +244,9 @@ class PodsService: Service() {
                 spatial.wearing(event)
             }
             is Event.Conversation -> return
-            is Event.AudioSource -> {
-                DeviceRepository.update{it.copy(conversation=it.conversation.copy(audioSource=event.state))}
-                DeviceRepository.log(strings(R.string.earbud_audio_source, event.state))
-                smartRouting.onAudioSource(event)
-            }
-            is Event.ConnectedDevices -> {
-                smartRouting.onConnectedDevices(event)
-            }
-            is Event.SmartRouting -> {
-                smartRouting.onSmartRouting(event)
-            }
+            is Event.AudioSource -> return
+            is Event.ConnectedDevices -> return
+            is Event.SmartRouting -> return
             is Event.Unknown -> {
                 if(seenOpcodes.add(event.opcode))DeviceRepository.log(strings(R.string.protocol_received, event.opcode.toString(16), event.length))
                 return
@@ -307,7 +262,6 @@ class PodsService: Service() {
         if (::hubClient.isInitialized) hubClient.close()
         lidHandler.removeCallbacksAndMessages(null)
         spatial.close()
-        smartRouting.close()
         scope.cancel()
         popup.close();if(receiverRegistered)unregisterReceiver(systemReceiver)
         DeviceRepository.update{it.copy(running=false,connected=false,status=text(R.string.earbud_service_stopped),batteries=emptyMap(),controls=emptyMap(),equalizer=null,pending=emptySet(),adaptiveTarget=null,lidOpen=null,wearing=null,earDetectionStatus=text(R.string.earbud_service_stopped))}

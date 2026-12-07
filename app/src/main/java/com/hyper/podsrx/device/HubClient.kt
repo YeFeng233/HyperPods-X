@@ -51,9 +51,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 class HubClient(
     context:Context,
     private val onLid:(event:Int,popup:Int)->Unit,
-    private val onAudioActivity:(musicActive:Boolean,enteringCall:Boolean)->Unit={ _, _ -> },
-    private val onSmartRoutingReverse:()->Unit={},
-    private val onWakeRequest:(takeOver:Boolean, command:String?, value:Int)->Unit={ _, _, _ -> },
     private val onAacpPacket:(ByteArray)->Unit={},
 ) {
     private val strings = context.stringResolver()
@@ -88,16 +85,6 @@ class HubClient(
                     HubWire.ON_STATE -> DeviceRepository.hub(HubBundles.State.from(payload))
                     HubWire.ON_LID -> onLid(payload.getInt("event"),HubBundles.lidPopup(payload))
                     HubWire.ON_AACP -> HubBundles.AacpPacket.from(payload).packet()?.let(onAacpPacket)
-                    HubWire.ON_AUDIO_ACTIVITY -> onAudioActivity(
-                        payload.getBoolean("musicActive", false),
-                        payload.getBoolean("enteringCall", false),
-                    )
-                    HubWire.ON_SMART_ROUTING_REVERSE -> onSmartRoutingReverse()
-                    HubWire.ON_WAKE_REQUEST -> onWakeRequest(
-                        payload.getBoolean(HubWire.EXTRA_WAKE_TAKEOVER, false),
-                        payload.getString(HubWire.EXTRA_COMMAND),
-                        payload.getInt(HubWire.EXTRA_CONTROL_VALUE, 0),
-                    )
                     HubWire.ON_MESSAGE -> handleHostMessage(HubBundles.HostMessage.from(payload))
                 }
             }
@@ -214,11 +201,25 @@ class HubClient(
         }
     }
 
+    fun smartRoutingTakeOver(reverse: Boolean = false) {
+        scope.launch {
+            val binder = hub ?: return@launch
+            call(binder, HubWire.SMART_ROUTING_TAKEOVER, Bundle().apply { putBoolean("reverse", reverse) })
+        }
+    }
+
+    fun stealthWake() {
+        scope.launch {
+            val binder = hub ?: return@launch
+            call(binder, HubWire.STEALTH_WAKE, Bundle())
+        }
+    }
+
     /** Shows or updates the HyperOS Smart Routing yield Super Island with an undo button. */
     fun showSmartRoutingIsland(peerName: String?, timeoutMs: Long = HubBundles.SmartRoutingIsland.DEFAULT_TIMEOUT_MS) {
         scope.launch {
             val binder = hub ?: return@launch
-            call(binder, HubWire.SMART_ROUTING_ISLAND, HubBundles.SmartRoutingIsland(true, peerName, timeoutMs).toBundle())
+            call(binder, HubWire.PREVIEW_SMART_ROUTING_ISLAND, HubBundles.SmartRoutingIsland(true, peerName, timeoutMs).toBundle())
         }
     }
 
@@ -226,7 +227,7 @@ class HubClient(
     fun dismissSmartRoutingIsland() {
         scope.launch {
             val binder = hub ?: return@launch
-            call(binder, HubWire.SMART_ROUTING_ISLAND, HubBundles.SmartRoutingIsland(false, "", 0L).toBundle())
+            call(binder, HubWire.PREVIEW_SMART_ROUTING_ISLAND, HubBundles.SmartRoutingIsland(false, "", 0L).toBundle())
         }
     }
 

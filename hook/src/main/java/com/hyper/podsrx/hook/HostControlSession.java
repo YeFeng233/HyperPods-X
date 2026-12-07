@@ -72,6 +72,11 @@ final class HostControlSession {
         void onWearing(String address, Event.Wearing wearing);
         void onConversationEvent(Event.Conversation conversation);
         void onControlSetting(int id, int[] values, boolean pending);
+        void onControlEvent(Event.Control control);
+        void onConnectedDevices(Event.ConnectedDevices devices);
+        void onAudioSource(Event.AudioSource source);
+        void onSmartRouting(Event.SmartRouting routing);
+        void onPageFailed();
     }
 
     private final Context context;
@@ -253,6 +258,18 @@ final class HostControlSession {
     boolean isConnected() {
         synchronized (stateLock) {
             return connected;
+        }
+    }
+
+    boolean hasPendingWork() {
+        synchronized (stateLock) {
+            return deferredControlId != 0 || !pendingIds.isEmpty();
+        }
+    }
+
+    void touchStealthActivity() {
+        synchronized (wakePolicy) {
+            wakePolicy.touchStealthActivity(SystemClock.elapsedRealtime());
         }
     }
 
@@ -766,6 +783,7 @@ final class HostControlSession {
                 if (spatialClient != null) {
                     spatialClient.setAudioGate(targetAddr, AudioGateMode.ALLOW);
                 }
+                listener.onPageFailed();
             }
             handleDisconnected(error.getMessage());
         } finally {
@@ -869,6 +887,7 @@ final class HostControlSession {
                 pendingNow = pendingIds.contains(id);
             }
             listener.onControlSetting(id, values, pendingNow);
+            listener.onControlEvent(ctrl);
             flushDeferredControlIfReady();
             listener.onStateChanged();
             return true;
@@ -916,9 +935,22 @@ final class HostControlSession {
             return false;
         }
 
-        return event instanceof Event.ConnectedDevices
-            || event instanceof Event.AudioSource
-            || event instanceof Event.SmartRouting;
+        if (event instanceof Event.ConnectedDevices devices) {
+            listener.onConnectedDevices(devices);
+            return true;
+        }
+
+        if (event instanceof Event.AudioSource source) {
+            listener.onAudioSource(source);
+            return true;
+        }
+
+        if (event instanceof Event.SmartRouting routing) {
+            listener.onSmartRouting(routing);
+            return true;
+        }
+
+        return false;
     }
 
     private void flushDeferredControlIfReady() {

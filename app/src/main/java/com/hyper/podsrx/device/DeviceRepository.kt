@@ -365,6 +365,14 @@ object DeviceRepository {
                 5 -> s.conversation.copy(description = text(R.string.media_restore_unconfirmed), active = false, ducking = false)
                 else -> s.conversation
             }
+            val nextSmartRouting = if (!bound) s.smartRoutingState else s.smartRoutingState.copy(
+                ownsConnection = when (h.smartRoutingCode) {
+                    1 -> true
+                    2 -> false
+                    else -> null
+                },
+                yieldedToPeer = h.smartRoutingCode == 2,
+            )
             s.copy(
                 hub=h,
                 batteries=if(bound)readings else s.batteries,
@@ -382,6 +390,8 @@ object DeviceRepository {
                 status=nextStatus,
                 earDetectionStatus=if (bound) nextEarStatus else s.earDetectionStatus,
                 conversation=if (bound) nextConv else s.conversation,
+                localBluetoothMac=if (h.localBluetoothMac.isNotBlank()) h.localBluetoothMac else s.localBluetoothMac,
+                smartRoutingState=nextSmartRouting,
             )
         }
         if(h.product>=0)product(h.product)

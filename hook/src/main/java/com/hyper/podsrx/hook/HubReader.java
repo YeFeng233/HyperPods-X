@@ -187,7 +187,7 @@ final class HubReader implements SharedPreferences {
             // AACP reports primary and secondary ears, so a single in-ear event names no side.
             case "panel_left_wearing": case "panel_right_wearing": return wear == 0 ? 0 : wear == 2 ? 1 : -1;
             case "smart_routing": return s.smartRouting;
-            case "smart_routing_awake": return !s.address.isEmpty() && s.smartRouting && s.appAlive;
+            case "smart_routing_awake": return !s.address.isEmpty() && s.smartRouting;
             default: return null;
         }
     }

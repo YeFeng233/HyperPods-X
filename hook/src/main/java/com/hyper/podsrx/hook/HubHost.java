@@ -38,6 +38,7 @@ import com.hyper.podsrx.protocol.CaseThrottle;
 import com.hyper.podsrx.protocol.Event;
 import com.hyper.podsrx.protocol.Proximity;
 import com.hyper.podsrx.protocol.Reading;
+import com.hyper.podsrx.protocol.WakeIntent;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Map;
@@ -88,6 +89,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     private HostControlSession controlSession;
     private HostEarDetection earDetection;
     private HostConversation conversation;
+    private HostSmartRouting smartRouting;
     private Object airCoreManager;
     private Method airCoreRetry;
 
@@ -227,6 +229,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                     }
                     if (host.earDetection != null) host.earDetection.onConnectionChanged(host.address, connected);
                     if (host.conversation != null) host.conversation.onConnectionChanged(host.address, connected);
+                    if (host.smartRouting != null) host.smartRouting.onConnectionChanged(connected);
                     host.sight();
                     host.refreshControlFromSession();
                 }
@@ -234,6 +237,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                 @Override public void onWearing(String addr, Event.Wearing wearing) {
                     if (host.earDetection != null) host.earDetection.onWearing(addr, wearing);
                     if (host.conversation != null) host.conversation.onWearing(wearing);
+                    if (host.smartRouting != null) host.smartRouting.onWearing(wearing);
                 }
 
                 @Override public void onConversationEvent(Event.Conversation conv) {
@@ -248,7 +252,64 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                         host.conversation.onControlSetting(id, values, pending);
                     }
                 }
+
+                @Override public void onControlEvent(Event.Control ctrl) {
+                    if (host.smartRouting != null) host.smartRouting.onControl(ctrl);
+                }
+
+                @Override public void onConnectedDevices(Event.ConnectedDevices devices) {
+                    if (host.smartRouting != null) host.smartRouting.onConnectedDevices(devices);
+                }
+
+                @Override public void onAudioSource(Event.AudioSource source) {
+                    if (host.smartRouting != null) host.smartRouting.onAudioSource(source);
+                }
+
+                @Override public void onSmartRouting(Event.SmartRouting routing) {
+                    if (host.smartRouting != null) host.smartRouting.onSmartRouting(routing);
+                }
+
+                @Override public void onPageFailed() {
+                    if (host.smartRouting != null) host.smartRouting.onPageFailed();
+                }
             });
+        host.smartRouting = new HostSmartRouting(context, preferences, host.spatialClient, new HostSmartRouting.HostBridge() {
+            @Override public String boundAddress() { return host.address; }
+            @Override public boolean isControlConnected() { return host.controlSession != null && host.controlSession.isConnected(); }
+            @Override public boolean hasPendingControlWork() { return host.controlSession != null && host.controlSession.hasPendingWork(); }
+            @Override public Boolean lidOpen() { return host.lid.open(); }
+            @Override public Map<Integer, Reading> readings() {
+                synchronized (host) { return host.ledger.getReadings(); }
+            }
+            @Override public long lastHeardAt() {
+                synchronized (host) { return host.lastHeardAt; }
+            }
+            @Override public boolean writeAacp(byte[] packet) {
+                return host.controlSession != null && host.controlSession.writeRawPacket(packet);
+            }
+            @Override public boolean requestWake(WakeIntent intent, boolean manual, boolean reverse) {
+                return host.controlSession != null && host.controlSession.requestWake(intent, manual, reverse);
+            }
+            @Override public boolean retireStandby() {
+                return host.controlSession != null && host.controlSession.retireStandby();
+            }
+            @Override public void touchStealthActivity() {
+                if (host.controlSession != null) host.controlSession.touchStealthActivity();
+            }
+            @Override public void showYieldIsland(String peerName) {
+                HubBundles.State s = host.state;
+                PendingIntent target;
+                synchronized (host) { target = host.popupCredential; }
+                host.smartRoutingIsland.show(host.headsetName(s), s.control.model, s.product, peerName,
+                    HubBundles.SmartRoutingIsland.DEFAULT_TIMEOUT_MS, target);
+            }
+            @Override public void dismissYieldIsland() {
+                host.smartRoutingIsland.dismiss();
+            }
+            @Override public void onSmartRoutingStateChanged() {
+                host.publish();
+            }
+        });
         if (host.nativeAacp != null) {
             host.nativeAacp.setHostListener(new NativeAacpHost.HostListener() {
                 @Override public void onConnected(long session, String addr) {
@@ -297,7 +358,9 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         scan = new ScanEngine(context, this);
         widget = new WidgetDriver(context);
         notifier = new BatteryNotifier(context);
-        smartRoutingIsland = new SmartRoutingIsland(context, () -> callApp(HubWire.ON_SMART_ROUTING_REVERSE, new Bundle()));
+        smartRoutingIsland = new SmartRoutingIsland(context, () -> {
+            if (smartRouting != null) smartRouting.takeOver(true, true);
+        });
         alerts = notifier.restore(address);
         attachInterface(null, HubWire.DESCRIPTOR);
     }
@@ -711,9 +774,12 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             int model = product >= 0 ? product : preferences.getInt("panel_product", -1);
             int earCode = earDetection == null ? 0 : earDetection.statusCode();
             int convCode = conversation == null ? 0 : conversation.statusCode();
+            String localMac = smartRouting == null ? "" : smartRouting.localBluetoothMac();
+            int srCode = smartRouting == null ? 0 : smartRouting.statusCode();
+            boolean srAwake = smartRouting != null && smartRouting.isStealthAwake();
             next = new HubBundles.State(address, ledger.getReadings(), lidState, model, control, callback != null, replace,
                 scan.mode(), parser.broadcasts, parser.trusted, parser.candidates, parser.matches,
-                started, lastHeardAt, isSmartRoutingEnabled(), "", earCode, convCode, 0, false, 0, false, 0);
+                started, lastHeardAt, isSmartRoutingEnabled(), localMac, earCode, convCode, srCode, srAwake, 0, false, 0);
             state = next;
         }
         if (Looper.myLooper() == Looper.getMainLooper()) scheduleNotify();
@@ -859,21 +925,12 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     }
 
     void requestWakeFromHost(boolean takeOver, String command, int value) {
-        if (!isSmartRoutingEnabled()) return;
-        Bundle payload = new Bundle();
-        payload.putBoolean(HubWire.EXTRA_WAKE_TAKEOVER, takeOver);
-        if (command != null && !command.isEmpty()) {
-            payload.putString(HubWire.EXTRA_COMMAND, command);
-            payload.putInt(HubWire.EXTRA_CONTROL_VALUE, value);
-        }
-        callApp(HubWire.ON_WAKE_REQUEST, payload);
+        if (!isSmartRoutingEnabled() || smartRouting == null) return;
+        smartRouting.onWakeRequest(takeOver, command, value);
     }
 
     private void notifyAudioActivity(boolean musicActive, boolean enteringCall) {
-        Bundle payload = new Bundle();
-        payload.putBoolean("musicActive", musicActive);
-        payload.putBoolean("enteringCall", enteringCall);
-        callApp(HubWire.ON_AUDIO_ACTIVITY, payload);
+        if (smartRouting != null) smartRouting.onHostAudioActivity(musicActive, enteringCall);
     }
 
     private void callApp(int code, Bundle payload) {
@@ -912,7 +969,6 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             if (closed || callback != dead) return;
             unlinkCallback();
         }
-        smartRoutingIsland.dismiss();
         DiagnosticLog.i(TAG, "App left the hub (host session remains active)");
         sight();
         publish();
@@ -1069,6 +1125,13 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             }
             case HubWire.RESTART_AACP:
                 return nativeAacp != null && nativeAacp.restart(HubBundles.AacpPacket.from(request)) ? HubWire.OK : HubWire.FAILED;
+            case HubWire.SMART_ROUTING_TAKEOVER:
+                if (smartRouting != null) smartRouting.takeOver(true, request.getBoolean("reverse", false));
+                return HubWire.OK;
+            case HubWire.STEALTH_WAKE:
+                if (smartRouting != null) smartRouting.onWakeRequest(false, null, 0);
+                return HubWire.OK;
+            case HubWire.PREVIEW_SMART_ROUTING_ISLAND:
             case HubWire.SMART_ROUTING_ISLAND: {
                 HubBundles.SmartRoutingIsland island = HubBundles.SmartRoutingIsland.from(request);
                 if (island.show()) {
