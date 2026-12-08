@@ -18,9 +18,9 @@ public final class HubWire {
     /** Each scoped process reports which of its hooks installed; see GET_DIAGNOSTICS. */
     public static final String CAPABILITIES = APP + ".HUB_CAPABILITIES";
     public static final String PERMISSION = NativeControlWire.PERMISSION;
-    public static final String DESCRIPTOR = APP + ".Hub.v1";
-    public static final String CALLBACK_DESCRIPTOR = APP + ".HubCallback.v1";
-    public static final int VERSION = 1;
+    public static final String DESCRIPTOR = APP + ".Hub.v2";
+    public static final String CALLBACK_DESCRIPTOR = APP + ".HubCallback.v2";
+    public static final int VERSION = 2;
 
     public static final String EXTRA_CREATED = "created";
     public static final String EXTRA_BINDER = "hub";

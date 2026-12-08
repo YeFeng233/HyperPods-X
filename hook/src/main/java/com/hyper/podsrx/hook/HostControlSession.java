@@ -77,6 +77,9 @@ final class HostControlSession {
         void onAudioSource(Event.AudioSource source);
         void onSmartRouting(Event.SmartRouting routing);
         void onPageFailed();
+        boolean isSmartRoutingYielded();
+        boolean isSmartRoutingStandby();
+        void onStealthActivity();
     }
 
     private final Context context;
@@ -85,7 +88,7 @@ final class HostControlSession {
     private final NativeAacpHost nativeAacp;
     private final SpatialBridgeClient spatialClient;
     private final Listener listener;
-    private final OnDemandRoutingPolicy wakePolicy = new OnDemandRoutingPolicy();
+    private final OnDemandRoutingPolicy wakePolicy;
 
     private final HandlerThread ioThread;
     private final Handler ioHandler;
@@ -165,6 +168,15 @@ final class HostControlSession {
             if (closed || !ReloadLifecycle.isActive() || intent == null) return;
             String action = intent.getAction();
             if (action == null) return;
+            if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
+                int btState = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
+                if (btState == BluetoothAdapter.STATE_ON) {
+                    scheduleConnect(0);
+                } else if (btState == BluetoothAdapter.STATE_OFF || btState == BluetoothAdapter.STATE_TURNING_OFF) {
+                    closeDirectSocket();
+                }
+                return;
+            }
             BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
             if (device == null || !matchesBound(device.getAddress())) return;
             if (BluetoothDevice.ACTION_ACL_CONNECTED.equals(action)) {
@@ -190,14 +202,16 @@ final class HostControlSession {
         }
     };
 
-    HostControlSession(Context context, SharedPreferences remotePrefs, NativeAacpHost nativeAacp,
-            SpatialBridgeClient spatialClient, Listener listener) {
+    HostControlSession(Context context, SharedPreferences remotePrefs, String initialAddress,
+            NativeAacpHost nativeAacp, SpatialBridgeClient spatialClient,
+            OnDemandRoutingPolicy wakePolicy, Listener listener) {
         this.context = context.getApplicationContext();
         this.remotePrefs = remotePrefs;
         this.hostStorage = this.context.createDeviceProtectedStorageContext()
             .getSharedPreferences("hyperpods_hub", Context.MODE_PRIVATE);
         this.nativeAacp = nativeAacp;
         this.spatialClient = spatialClient;
+        this.wakePolicy = wakePolicy;
         this.listener = listener;
         try {
             isConnectedMethod = BluetoothDevice.class.getMethod("isConnected");
@@ -207,10 +221,14 @@ final class HostControlSession {
         this.ioThread.start();
         this.ioHandler = new Handler(ioThread.getLooper());
 
-        this.address = remotePrefs != null ? remotePrefs.getString("address", "") : "";
+        String resolved = initialAddress != null && !initialAddress.isEmpty()
+            ? initialAddress
+            : (remotePrefs != null ? remotePrefs.getString("address", "") : "");
+        this.address = resolved == null ? "" : resolved;
         restoreCachedMetadata();
 
         IntentFilter filter = new IntentFilter();
+        filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
         filter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
         filter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
         filter.addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);
@@ -219,6 +237,9 @@ final class HostControlSession {
 
         ReloadLifecycle.rejectWhile(this::isReadingBack);
         ReloadLifecycle.add(this::close);
+        if (!this.address.isEmpty()) {
+            scheduleConnect(500L);
+        }
     }
 
     void bind(String newAddress) {
@@ -405,6 +426,7 @@ final class HostControlSession {
                 deferredControlExpiresAt = SystemClock.elapsedRealtime() + DEFERRED_CONTROL_TTL_MS;
             }
             if (!isConnectedNow) requestWake(WakeIntent.STEALTH_CONTROL, true, false);
+            listener.onStealthActivity();
             return true;
         }
 
@@ -438,6 +460,14 @@ final class HostControlSession {
 
     boolean enqueueCallControl(int[] rawValues) {
         return enqueueControl(ControlCommands.CALL, rawValues);
+    }
+
+    void reconnectIfClosed() {
+        ioHandler.post(() -> {
+            if (!nativeAttached && directSocket == null) {
+                scheduleConnect(0);
+            }
+        });
     }
 
     void reconnectNow() {
@@ -531,6 +561,16 @@ final class HostControlSession {
                 if (nativeAttached) {
                     restartNativeSettings(nativeSession);
                 } else if (directSocket != null) {
+                    if (isInSmartRoutingStandby()) {
+                        try {
+                            writePacket(Aacp.INSTANCE.notifications());
+                            byte[] retryPacket = id == ControlCommands.EQUALIZER
+                                ? Aacp.INSTANCE.equalizer(command.getValues())
+                                : Aacp.INSTANCE.control(id, command.getValues());
+                            writePacket(retryPacket);
+                        } catch (IOException ignored) {}
+                        return;
+                    }
                     if (!commands.claimReadback(command)) return;
                     try {
                         prepareReadback(directSession);
@@ -582,6 +622,10 @@ final class HostControlSession {
 
     private void restartNativeSettings(long expectedSession) {
         if (!nativeAttached || nativeSession != expectedSession || nativeAacp == null) return;
+        if (isInSmartRoutingStandby()) {
+            DiagnosticLog.i(TAG, "Skipped native AACP readback restart during Smart Routing standby");
+            return;
+        }
         if (nativeReopening) return;
         nativeReopening = true;
         long deadline = prepareReadback(expectedSession);
@@ -788,7 +832,9 @@ final class HostControlSession {
                     wakePolicy.onPageFailed(SystemClock.elapsedRealtime());
                 }
                 if (spatialClient != null) {
-                    spatialClient.setAudioGate(targetAddr, AudioGateMode.ALLOW);
+                    AudioGateMode fallbackGate = listener.isSmartRoutingYielded()
+                        ? AudioGateMode.BLOCK_YIELDED : AudioGateMode.ALLOW;
+                    spatialClient.setAudioGate(targetAddr, fallbackGate);
                 }
                 listener.onPageFailed();
             }
@@ -1039,6 +1085,11 @@ final class HostControlSession {
         return remotePrefs != null
             && remotePrefs.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false)
             && remotePrefs.getBoolean("smart_routing", false);
+    }
+
+    private boolean isInSmartRoutingStandby() {
+        return isSmartRoutingEnabled()
+            && (Boolean.FALSE.equals(audioConnected) || listener.isSmartRoutingStandby());
     }
 
     private boolean hasNonModeControls() {

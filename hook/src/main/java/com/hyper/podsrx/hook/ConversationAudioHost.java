@@ -222,10 +222,10 @@ final class ConversationAudioHost {
         long requestedSession = request.getLong("session", 0);
         // Release must remain available after a route, binding, or permission change.
         if (code == CMD_STOP) {
-            if (!active()) return result(true, HookStrings.get(context, R.string.hook_session_ended));
+            if (!active()) return stopResult(true, HookStrings.get(context, R.string.hook_session_ended));
             if (!matches(token, requestedSession)) return result(false, HookStrings.get(context, R.string.hook_old_stop_ignored));
             stop(HookStrings.get(context, R.string.hook_media_restore_submitted));
-            return result(true, status);
+            return stopResult(true, status);
         }
         if (unavailable != null) return result(false, unavailable);
         if (code == CMD_QUERY) return result(true, status);
@@ -429,6 +429,13 @@ final class ConversationAudioHost {
         int count = 0;
         for (Track track : tracks.values()) if (!track.releasing && track.generation == generation) count++;
         return count;
+    }
+
+    private Bundle stopResult(boolean ok, String message) {
+        Bundle out = result(ok, message);
+        boolean confirmed = out.getBoolean("ok", false) && !active() && submittedCount() == 0;
+        out.putBoolean("stopConfirmed", confirmed);
+        return out;
     }
 
     private Bundle result(boolean ok, String message) {

@@ -64,7 +64,6 @@ internal fun MiuixSettingsScreen(
     externalSettings: Boolean,
     initialPage: String? = null,
     onConnect: () -> Unit,
-    onOverlay: () -> Unit,
     onSystemBluetooth: () -> Unit,
     onFinish: () -> Unit,
 ) {
@@ -249,7 +248,7 @@ internal fun MiuixSettingsScreen(
                                 }
                             }
                         }
-                        else -> miuixSettingsPageContent(page, entryState, onConnect, onOverlay, onSystemBluetooth, navigate, strings)
+                        else -> miuixSettingsPageContent(page, entryState, onConnect, onSystemBluetooth, navigate, strings)
                     }
                     if (page in setOf("module", "connection", "diagnostics")) {
                         miuixFootnote("page.message", entryState.message)

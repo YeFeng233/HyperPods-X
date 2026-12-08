@@ -139,6 +139,9 @@ final class HostConversation {
         onMain(() -> {
             conversationSetting = first;
             conversationPending = pending;
+            if (!pending && Integer.valueOf(1).equals(first)) {
+                localOffRequested = false;
+            }
             refresh();
         });
     }

@@ -224,7 +224,14 @@ final class SpatialHost extends Binder {
         refresh();
         adapter.getProfileProxy(context, profileListener, BluetoothProfile.A2DP);
         adapter.getProfileProxy(context, profileListener, BluetoothProfile.HEADSET);
-        context.sendBroadcast(new Intent(BluetoothAudioWire.READY).setPackage(SpatialWire.APP));
+        try {
+            BroadcastOptions options = BroadcastOptions.makeBasic();
+            options.setShareIdentityEnabled(true);
+            context.sendBroadcast(new Intent(BluetoothAudioWire.READY).setPackage(HubWire.HOST)
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND), null, options.toBundle());
+        } catch (RuntimeException error) {
+            DiagnosticLog.w(TAG, "Bluetooth audio ready notice failed", error);
+        }
         DiagnosticLog.i(TAG, "Bluetooth audio bridge ready");
     }
 
@@ -366,8 +373,8 @@ final class SpatialHost extends Binder {
         try {
             BroadcastOptions options = BroadcastOptions.makeBasic();
             options.setShareIdentityEnabled(true);
-            context.sendBroadcast(new Intent(BluetoothAudioWire.CHANGED).setPackage(SpatialWire.APP),
-                null, options.toBundle());
+            context.sendBroadcast(new Intent(BluetoothAudioWire.CHANGED).setPackage(HubWire.HOST)
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND), null, options.toBundle());
         } catch (RuntimeException error) {
             DiagnosticLog.w(TAG, "Spatial state notice failed", error);
         }

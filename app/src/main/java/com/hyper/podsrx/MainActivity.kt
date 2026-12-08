@@ -2,7 +2,6 @@ package com.hyper.podsrx
 
 import android.Manifest
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -23,9 +22,8 @@ open class MainActivity:ComponentActivity() {
         enableEdgeToEdge()
         val requested=intent.getStringExtra("device_address")
         if(externalSettings&&requested!=null&&requested!=DeviceRepository.state.value.address){finish();return}
-        setContent {HyperPodsScreen(externalSettings,initialPage=intent.getStringExtra("page"),onConnect={connect()},onOverlay={
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:${packageName}")))
-        },onSystemBluetooth={openSystemBluetooth()},onFinish={finish()})}
+        setContent {HyperPodsScreen(externalSettings,initialPage=intent.getStringExtra("page"),onConnect={connect()},
+            onSystemBluetooth={openSystemBluetooth()},onFinish={finish()})}
     }
     override fun onStart() { super.onStart();DeviceRepository.pageVisible(true) }
     override fun onStop() { DeviceRepository.pageVisible(false);super.onStop() }

@@ -36,6 +36,7 @@ import com.hyper.podsrx.protocol.BatteryAlerts;
 import com.hyper.podsrx.protocol.BatteryLedger;
 import com.hyper.podsrx.protocol.CaseThrottle;
 import com.hyper.podsrx.protocol.Event;
+import com.hyper.podsrx.protocol.OnDemandRoutingPolicy;
 import com.hyper.podsrx.protocol.Proximity;
 import com.hyper.podsrx.protocol.Reading;
 import com.hyper.podsrx.protocol.WakeIntent;
@@ -77,6 +78,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     private final BatteryNotifier notifier;
     private final SmartRoutingIsland smartRoutingIsland;
     private final CaseThrottle caseThrottle = new CaseThrottle(CaseThrottle.REFRESH_MS);
+    private final OnDemandRoutingPolicy wakePolicy = new OnDemandRoutingPolicy();
     private final long started = SystemClock.elapsedRealtime();
     /** Hook results by process, from {@link Compatibility}. */
     private final java.util.concurrent.ConcurrentHashMap<String, Bundle> capabilities = new java.util.concurrent.ConcurrentHashMap<>();
@@ -172,7 +174,8 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         host.spatialClient = SpatialBridgeClient.install(context);
         host.earDetection = new HostEarDetection(context, preferences, ignored -> host.publish());
         host.conversation = new HostConversation(context, preferences, ignored -> host.publish());
-        host.controlSession = new HostControlSession(context, preferences, host.nativeAacp, host.spatialClient,
+        host.controlSession = new HostControlSession(context, preferences, host.address, host.nativeAacp,
+            host.spatialClient, host.wakePolicy,
             new HostControlSession.Listener() {
                 @Override public void onStateChanged() {
                     host.refreshControlFromSession();
@@ -271,8 +274,20 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                 @Override public void onPageFailed() {
                     if (host.smartRouting != null) host.smartRouting.onPageFailed();
                 }
+
+                @Override public boolean isSmartRoutingYielded() {
+                    return host.smartRouting != null && host.smartRouting.isYieldedToPeer();
+                }
+
+                @Override public boolean isSmartRoutingStandby() {
+                    return host.smartRouting != null && host.smartRouting.isStandby();
+                }
+
+                @Override public void onStealthActivity() {
+                    if (host.smartRouting != null) host.smartRouting.onStealthActivity();
+                }
             });
-        host.smartRouting = new HostSmartRouting(context, preferences, host.spatialClient, new HostSmartRouting.HostBridge() {
+        host.smartRouting = new HostSmartRouting(context, preferences, host.spatialClient, host.wakePolicy, new HostSmartRouting.HostBridge() {
             @Override public String boundAddress() { return host.address; }
             @Override public boolean isControlConnected() { return host.controlSession != null && host.controlSession.isConnected(); }
             @Override public boolean hasPendingControlWork() { return host.controlSession != null && host.controlSession.hasPendingWork(); }
@@ -285,6 +300,12 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             }
             @Override public boolean writeAacp(byte[] packet) {
                 return host.controlSession != null && host.controlSession.writeRawPacket(packet);
+            }
+            @Override public boolean enqueueAnc(int mode) {
+                return host.controlSession != null && host.controlSession.enqueuePanelCommand("anc", mode);
+            }
+            @Override public String spatialLocalMac() {
+                return host.spatialTracker != null ? host.spatialTracker.localBluetoothMac() : "";
             }
             @Override public boolean requestWake(WakeIntent intent, boolean manual, boolean reverse) {
                 return host.controlSession != null && host.controlSession.requestWake(intent, manual, reverse);
@@ -394,7 +415,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     }
 
     @Override public synchronized boolean controlConnected() {
-        return callback != null && control.connected;
+        return control.connected;
     }
 
     @Override public boolean smartRoutingStandby() {
@@ -624,11 +645,11 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         PopupDriver.Foreground foreground = enabled && interactive && !locked
             ? PopupDriver.foreground(context) : PopupDriver.Foreground.UNKNOWN;
         LidPresentation presentation = LidPresentation.select(enabled, interactive, locked,
-            preferences.getBoolean("native_popup", true), foreground.desktop());
+            true, foreground.desktop());
         return switch (presentation) {
             case SILENT -> HubBundles.LID_POPUP_SILENT;
             case NOTIFICATION -> HubBundles.LID_POPUP_NOTIFICATION;
-            case COMPATIBILITY_CARD -> HubBundles.LID_POPUP_DESKTOP_CARD;
+            case COMPATIBILITY_CARD -> HubBundles.LID_POPUP_NOTIFICATION;
             case NATIVE_DIALOG, NATIVE_ISLAND -> showNativeLidPopup(foreground);
         };
     }
@@ -656,7 +677,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     }
 
     @Override public void confirmed() {
-        // The app reconnects its control channel if it has none.
+        if (controlSession != null) controlSession.reconnectIfClosed();
         callApp(HubWire.ON_LID, HubBundles.lid(HubBundles.LID_EVENT_CONFIRMED, HubBundles.LID_POPUP_SILENT));
     }
 
@@ -776,7 +797,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         synchronized (this) {
             if (closed) return;
             boolean bound = !address.isEmpty();
-            boolean replace = bound && preferences.getBoolean("popup_enabled", true) && preferences.getBoolean("native_popup", true);
+            boolean replace = bound && preferences.getBoolean("popup_enabled", true);
             Boolean open = lid.open();
             int lidState = open == null ? HubBundles.LID_UNKNOWN : open ? HubBundles.LID_OPEN : HubBundles.LID_CLOSED;
             int model = product >= 0 ? product : preferences.getInt("panel_product", -1);
@@ -788,10 +809,13 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             int spCode = spatialTracker == null ? 0 : spatialTracker.statusCode();
             boolean spTracking = spatialTracker != null && spatialTracker.isTrackingActive();
             int spCalProgress = spatialTracker == null ? 0 : spatialTracker.calibrationProgress();
+            boolean spoofInstalled = spatialTracker != null && spatialTracker.vendorSpoofInstalled();
+            boolean spCollecting = spatialTracker != null && spatialTracker.isCollecting();
+            boolean spCalPreparing = spatialTracker != null && spatialTracker.isCalibrationPreparing();
             next = new HubBundles.State(address, ledger.getReadings(), lidState, model, control, callback != null, replace,
                 scan.mode(), parser.broadcasts, parser.trusted, parser.candidates, parser.matches,
                 started, lastHeardAt, isSmartRoutingEnabled(), localMac, earCode, convCode, srCode, srAwake,
-                spCode, spTracking, spCalProgress);
+                spCode, spTracking, spCalProgress, spoofInstalled, spCollecting, spCalPreparing);
             state = next;
         }
         if (Looper.myLooper() == Looper.getMainLooper()) scheduleNotify();
@@ -915,7 +939,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     }
 
     synchronized boolean requestPanelStealthWake(String target) {
-        if (closed || !ReloadLifecycle.isActive() || callback == null || !isSmartRoutingEnabled() || controlConnected()) {
+        if (closed || !ReloadLifecycle.isActive() || !isSmartRoutingEnabled() || controlConnected()) {
             return false;
         }
         if (target != null && !target.isEmpty() && !target.equalsIgnoreCase(address)) return false;
@@ -968,7 +992,6 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     // App link
 
     private void unlinkCallback() {
-        if (nativeAacp != null) nativeAacp.subscribe(null);
         if (callback != null && death != null) {
             try { callback.unlinkToDeath(death, 0); } catch (RuntimeException ignored) {}
         }
@@ -1176,7 +1199,6 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             death = recipient;
             popupCredential = hello.popupCredential;
             bind(hello.address);
-            if (nativeAacp != null) nativeAacp.subscribe(link);
         }
         sight();
         publish();

@@ -460,6 +460,7 @@ public final class HubBundles {
         /** Host-side runtime diagnostic codes for parasitic controllers. */
         public final int earStatusCode, conversationCode, smartRoutingCode, spatialStatusCode, spatialCalibrationProgress;
         public final boolean smartRoutingStealthAwake, spatialTrackingActive;
+        public final boolean vendorSpoofInstalled, spatialCollecting, spatialCalibrationPreparing;
 
         public State(String address, Map<Integer, Reading> readings, int lid, int product, Control control,
                 boolean appAlive, boolean replaceSystemPopup, int scanMode,
@@ -491,6 +492,22 @@ public final class HubBundles {
                 int earStatusCode, int conversationCode, int smartRoutingCode,
                 boolean smartRoutingStealthAwake, int spatialStatusCode,
                 boolean spatialTrackingActive, int spatialCalibrationProgress) {
+            this(address, readings, lid, product, control, appAlive, replaceSystemPopup, scanMode,
+                broadcasts, trusted, candidates, matches, started, lastHeardAt, smartRouting,
+                localBluetoothMac, earStatusCode, conversationCode, smartRoutingCode,
+                smartRoutingStealthAwake, spatialStatusCode, spatialTrackingActive,
+                spatialCalibrationProgress, false, false, false);
+        }
+
+        public State(String address, Map<Integer, Reading> readings, int lid, int product, Control control,
+                boolean appAlive, boolean replaceSystemPopup, int scanMode,
+                int broadcasts, int trusted, int candidates, int matches, long started,
+                long lastHeardAt, boolean smartRouting, String localBluetoothMac,
+                int earStatusCode, int conversationCode, int smartRoutingCode,
+                boolean smartRoutingStealthAwake, int spatialStatusCode,
+                boolean spatialTrackingActive, int spatialCalibrationProgress,
+                boolean vendorSpoofInstalled, boolean spatialCollecting,
+                boolean spatialCalibrationPreparing) {
             this.address = address == null ? "" : address;
             this.readings = Collections.unmodifiableMap(new LinkedHashMap<>(readings));
             this.lid = lid;
@@ -514,6 +531,9 @@ public final class HubBundles {
             this.spatialStatusCode = spatialStatusCode;
             this.spatialTrackingActive = spatialTrackingActive;
             this.spatialCalibrationProgress = spatialCalibrationProgress;
+            this.vendorSpoofInstalled = vendorSpoofInstalled;
+            this.spatialCollecting = spatialCollecting;
+            this.spatialCalibrationPreparing = spatialCalibrationPreparing;
         }
 
         public static final State EMPTY = new State("", Collections.emptyMap(), LID_UNKNOWN, -1,
@@ -534,6 +554,9 @@ public final class HubBundles {
                 && spatialStatusCode == other.spatialStatusCode
                 && spatialTrackingActive == other.spatialTrackingActive
                 && spatialCalibrationProgress == other.spatialCalibrationProgress
+                && vendorSpoofInstalled == other.vendorSpoofInstalled
+                && spatialCollecting == other.spatialCollecting
+                && spatialCalibrationPreparing == other.spatialCalibrationPreparing
                 && control.sameContent(other.control)
                 && BatteryLedgerKt.content(readings).equals(BatteryLedgerKt.content(other.readings));
         }
@@ -569,6 +592,9 @@ public final class HubBundles {
             out.putInt("spatialStatusCode", spatialStatusCode);
             out.putBoolean("spatialTrackingActive", spatialTrackingActive);
             out.putInt("spatialCalibrationProgress", spatialCalibrationProgress);
+            out.putBoolean("vendorSpoofInstalled", vendorSpoofInstalled);
+            out.putBoolean("spatialCollecting", spatialCollecting);
+            out.putBoolean("spatialCalibrationPreparing", spatialCalibrationPreparing);
             return out;
         }
 
@@ -582,7 +608,9 @@ public final class HubBundles {
                 in.getString("localBluetoothMac", ""), in.getInt("earStatusCode", 0),
                 in.getInt("conversationCode", 0), in.getInt("smartRoutingCode", 0),
                 in.getBoolean("smartRoutingStealthAwake", false), in.getInt("spatialStatusCode", 0),
-                in.getBoolean("spatialTrackingActive", false), in.getInt("spatialCalibrationProgress", 0));
+                in.getBoolean("spatialTrackingActive", false), in.getInt("spatialCalibrationProgress", 0),
+                in.getBoolean("vendorSpoofInstalled", false), in.getBoolean("spatialCollecting", false),
+                in.getBoolean("spatialCalibrationPreparing", false));
         }
     }
 

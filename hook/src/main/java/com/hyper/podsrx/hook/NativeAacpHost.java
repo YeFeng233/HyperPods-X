@@ -6,7 +6,6 @@ import android.bluetooth.BluetoothSocket;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
-import android.os.IBinder;
 import com.hyper.podsrx.protocol.Aacp;
 import com.hyper.podsrx.protocol.AacpReports;
 import com.hyper.podsrx.protocol.MotionCodec;
@@ -35,7 +34,6 @@ final class NativeAacpHost {
     private Method disconnectDevice;
     private Method connectDevice;
     private String address;
-    private IBinder subscriber;
     private HostListener hostListener;
     private Link link;
     private long sequence;
@@ -157,13 +155,6 @@ final class NativeAacpHost {
         address = target;
     }
 
-    synchronized void subscribe(IBinder callback) {
-        subscriber = callback;
-        if (callback == null || link == null) return;
-        send(true, null);
-        for (byte[] report : link.reports.snapshot()) send(true, report);
-    }
-
     synchronized void setHostListener(HostListener listener) {
         this.hostListener = listener;
         if (listener == null || link == null) return;
@@ -212,7 +203,7 @@ final class NativeAacpHost {
     private synchronized boolean canConsiderDirect(String target) {
         if (link != null && !link.socket.isConnected()) forgetLink();
         return !closed && !target.isEmpty() && address.equalsIgnoreCase(target)
-            && (subscriber != null || hostListener != null) && link == null;
+            && hostListener != null && link == null;
     }
 
     synchronized boolean hasSocket(String target) {
@@ -253,13 +244,6 @@ final class NativeAacpHost {
         return true;
     }
 
-    boolean write(HubBundles.AacpPacket request) throws IOException {
-        synchronized (this) {
-            if (subscriber == null) return false;
-        }
-        return writePacket(request.address(), request.session(), request.packet());
-    }
-
     synchronized boolean restartSession(String target, long expectedSession) {
         if (!hasSocket(target) || link.id != expectedSession || link.owner == null) return false;
         Link expected = link;
@@ -288,11 +272,6 @@ final class NativeAacpHost {
             }
         });
         return expected.restartQueued;
-    }
-
-    synchronized boolean restart(HubBundles.AacpPacket request) {
-        if (subscriber == null) return false;
-        return restartSession(request.address(), request.session());
     }
 
     private synchronized boolean shouldKeepStandbySocket(BluetoothSocket socket) {
@@ -375,7 +354,7 @@ final class NativeAacpHost {
     synchronized void close() {
         closed = true;
         forgetLink();
-        subscriber = null;
+        hostListener = null;
     }
 
     private static final class AacpInputStream extends InputStream {

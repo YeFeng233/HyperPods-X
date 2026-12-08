@@ -12,6 +12,7 @@ import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Parcel;
+import android.os.Process;
 import android.os.RemoteException;
 import android.os.SystemClock;
 import com.hyper.podsrx.protocol.AudioGateMode;
@@ -30,6 +31,7 @@ final class SpatialBridgeClient {
 
     interface Listener {
         void onSpatialHostReady();
+        void onSpatialHostChanged();
         void onSpatialHostLost();
     }
 
@@ -45,12 +47,15 @@ final class SpatialBridgeClient {
 
     private final BroadcastReceiver readyReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context receiverContext, Intent intent) {
-            if (closed || !ReloadLifecycle.isActive()) return;
-            if (!BluetoothAudioWire.READY.equals(intent.getAction())) return;
-            clearRemote();
+            if (closed || !ReloadLifecycle.isActive() || intent == null) return;
+            if (getSentFromUid() != Process.BLUETOOTH_UID) return;
+            String action = intent.getAction();
             Listener current = listener;
-            if (current != null) {
-                callbackHandler.post(current::onSpatialHostReady);
+            if (BluetoothAudioWire.READY.equals(action)) {
+                clearRemote();
+                if (current != null) callbackHandler.post(current::onSpatialHostReady);
+            } else if (BluetoothAudioWire.CHANGED.equals(action)) {
+                if (current != null) callbackHandler.post(current::onSpatialHostChanged);
             }
         }
     };
@@ -64,9 +69,11 @@ final class SpatialBridgeClient {
 
     static SpatialBridgeClient install(Context context) {
         SpatialBridgeClient client = new SpatialBridgeClient(context);
+        IntentFilter filter = new IntentFilter(BluetoothAudioWire.READY);
+        filter.addAction(BluetoothAudioWire.CHANGED);
         client.context.registerReceiver(
             client.readyReceiver,
-            new IntentFilter(BluetoothAudioWire.READY),
+            filter,
             null,
             client.callbackHandler,
             Context.RECEIVER_EXPORTED
@@ -83,9 +90,9 @@ final class SpatialBridgeClient {
         return request(SpatialWire.QUERY, address, new Bundle());
     }
 
-    Bundle setFixed(String address, boolean fixed) {
+    Bundle setFixed(String address, boolean enabled) {
         Bundle extra = new Bundle();
-        extra.putBoolean("fixed", fixed);
+        extra.putBoolean("enabled", enabled);
         return request(SpatialWire.FIXED, address, extra);
     }
 
@@ -93,17 +100,42 @@ final class SpatialBridgeClient {
         return request(SpatialWire.START, address, new Bundle());
     }
 
-    Bundle sendPose(String address, float w, float x, float y, float z) {
+    Bundle sendPose(String address, long captured, long sequence, float[] vector) {
         Bundle extra = new Bundle();
-        extra.putFloat("w", w);
-        extra.putFloat("x", x);
-        extra.putFloat("y", y);
-        extra.putFloat("z", z);
+        extra.putLong("captured", captured);
+        extra.putLong("sequence", sequence);
+        extra.putFloatArray("vector", vector);
         return request(SpatialWire.POSE, address, extra);
     }
 
     Bundle stopTracking(String address) {
         return request(SpatialWire.STOP, address, new Bundle());
+    }
+
+    /** Sends STOP on an existing binder during generation retirement, off the main thread. */
+    void stopTrackingOnShutdown(String address) {
+        if (closed || address == null || address.isEmpty()) return;
+        IBinder binder;
+        synchronized (lock) {
+            binder = remote;
+        }
+        if (binder == null || !binder.isBinderAlive()) return;
+        Parcel input = Parcel.obtain();
+        Parcel output = Parcel.obtain();
+        try {
+            input.writeInterfaceToken(SpatialWire.DESCRIPTOR);
+            Bundle payload = new Bundle();
+            payload.putString("address", address);
+            payload.putBinder("client", clientToken);
+            input.writeBundle(payload);
+            if (binder.transact(SpatialWire.STOP, input, output, 0)) {
+                output.readException();
+            }
+        } catch (RemoteException | RuntimeException ignored) {
+        } finally {
+            input.recycle();
+            output.recycle();
+        }
     }
 
     boolean setAudioRoute(String address, boolean connect) {
@@ -167,6 +199,10 @@ final class SpatialBridgeClient {
         if (remote != null && remote.isBinderAlive()) return remote;
         clearRemoteLocked(remote);
         if (closed || !ReloadLifecycle.isActive()) return null;
+        if (Looper.myLooper() == callbackThread.getLooper()) {
+            DiagnosticLog.w(TAG, "Avoided re-entrant SpatialBridgeClient handshake on callback thread", null);
+            return null;
+        }
 
         AtomicReference<IBinder> discovered = new AtomicReference<>();
         CountDownLatch latch = new CountDownLatch(1);

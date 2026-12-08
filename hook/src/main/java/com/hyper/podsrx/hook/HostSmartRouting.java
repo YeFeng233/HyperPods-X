@@ -66,6 +66,8 @@ final class HostSmartRouting {
         Map<Integer, Reading> readings();
         long lastHeardAt();
         boolean writeAacp(byte[] packet);
+        boolean enqueueAnc(int mode);
+        String spatialLocalMac();
         boolean requestWake(WakeIntent intent, boolean manual, boolean reverse);
         boolean retireStandby();
         void touchStealthActivity();
@@ -86,7 +88,7 @@ final class HostSmartRouting {
     private final Handler ioHandler;
 
     private final SmartRoutingPolicy policy = new SmartRoutingPolicy();
-    private final OnDemandRoutingPolicy wakePolicy = new OnDemandRoutingPolicy();
+    private final OnDemandRoutingPolicy wakePolicy;
     private final SmartRoutingYieldBanner yieldBanner = new SmartRoutingYieldBanner();
 
     private volatile boolean closed;
@@ -142,11 +144,13 @@ final class HostSmartRouting {
         }
     };
 
-    HostSmartRouting(Context context, SharedPreferences remotePrefs, SpatialBridgeClient spatialClient, HostBridge bridge) {
+    HostSmartRouting(Context context, SharedPreferences remotePrefs, SpatialBridgeClient spatialClient,
+            OnDemandRoutingPolicy wakePolicy, HostBridge bridge) {
         this.context = context.getApplicationContext();
         this.remotePrefs = remotePrefs;
         this.audio = this.context.getSystemService(AudioManager.class);
         this.spatialClient = spatialClient;
+        this.wakePolicy = wakePolicy;
         this.bridge = bridge;
         this.ioThread = new HandlerThread("hyperpods-smart-routing-io");
         this.ioThread.start();
@@ -166,13 +170,27 @@ final class HostSmartRouting {
     String localBluetoothMac() {
         BluetoothManager manager = context.getSystemService(BluetoothManager.class);
         BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
-        if (adapter == null) return "";
-        try {
-            String mac = adapter.getAddress();
-            return SmartRoutingCodec.INSTANCE.isValidMac(mac == null ? "" : mac) ? mac : "";
-        } catch (RuntimeException ignored) {
-            return "";
+        if (adapter != null) {
+            try {
+                String mac = adapter.getAddress();
+                if (SmartRoutingCodec.INSTANCE.isValidMac(mac == null ? "" : mac)) return mac;
+            } catch (RuntimeException ignored) {}
         }
+        String fallback = bridge.spatialLocalMac();
+        return SmartRoutingCodec.INSTANCE.isValidMac(fallback == null ? "" : fallback) ? fallback : "";
+    }
+
+    boolean isYieldedToPeer() {
+        return policy.snapshot(localBluetoothMac()).getYieldedToPeer();
+    }
+
+    boolean isStandby() {
+        SmartRoutingSnapshot snap = policy.snapshot(localBluetoothMac());
+        return snap.getYieldedToPeer() || snap.getAudioSourceIsRemote();
+    }
+
+    void onStealthActivity() {
+        onMain(this::scheduleStandbyRetirementCheck);
     }
 
     int statusCode() {
@@ -310,6 +328,7 @@ final class HostSmartRouting {
                 return;
             }
             if ("anc".equals(command) && value >= 1 && value <= 4) {
+                bridge.enqueueAnc(value);
                 scheduleStandbyRetirementCheck();
                 return;
             }

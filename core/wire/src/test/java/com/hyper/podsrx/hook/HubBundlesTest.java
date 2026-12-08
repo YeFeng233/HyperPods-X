@@ -309,10 +309,12 @@ public class HubBundlesTest {
         assertArrayEquals(new int[]{1, 40, 50, 60}, readControl.equalizer);
         assertArrayEquals(new int[]{0x0d, 0x28}, readControl.pendingIds);
 
+        assertEquals(2, HubWire.VERSION);
+
         HubBundles.State state = new HubBundles.State("AA:BB:CC:DD:EE:FF", readings(), HubBundles.LID_OPEN,
             0x2027, control, true, true, HubBundles.SCAN_LIVE,
             10, 8, 12, 8, 999L, 123456L, true, "11:22:33:44:55:66",
-            3, 2, 4, true, 1, true, 75);
+            3, 2, 4, true, 1, true, 75, true, true, false);
         HubBundles.State readState = HubBundles.State.from(parcel(state.toBundle()));
         assertEquals("11:22:33:44:55:66", readState.localBluetoothMac);
         assertEquals(3, readState.earStatusCode);
@@ -322,6 +324,9 @@ public class HubBundlesTest {
         assertEquals(1, readState.spatialStatusCode);
         assertTrue(readState.spatialTrackingActive);
         assertEquals(75, readState.spatialCalibrationProgress);
+        assertTrue(readState.vendorSpoofInstalled);
+        assertTrue(readState.spatialCollecting);
+        assertFalse(readState.spatialCalibrationPreparing);
         assertTrue(state.sameContent(readState));
 
         HubBundles.State headless = new HubBundles.State("AA:BB:CC:DD:EE:FF", readings(), HubBundles.LID_OPEN,

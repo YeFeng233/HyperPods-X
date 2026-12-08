@@ -72,7 +72,6 @@ internal fun IosSettingsScreen(
     externalSettings: Boolean,
     initialPage: String? = null,
     onConnect: () -> Unit,
-    onOverlay: () -> Unit,
     onSystemBluetooth: () -> Unit,
     onFinish: () -> Unit,
 ) {
@@ -317,7 +316,7 @@ internal fun IosSettingsScreen(
                                                                             }
                                                                         }
                                                                     }
-                                                                } else IosSettingsPageContent(page, entryDisplayState, onConnect, onOverlay, onSystemBluetooth, navigate, strings)
+                                                                } else IosSettingsPageContent(page, entryDisplayState, onConnect, onSystemBluetooth, navigate, strings)
                                                                 if (page in setOf("module", "connection", "diagnostics") && entryDisplayState.message.isNotBlank()) {
                                                                     item("message") { SettingsFootnote(entryDisplayState.message) }
                                                                 }

@@ -405,6 +405,8 @@ object DeviceRepository {
     fun setSmartRouting(enabled: Boolean) {
         app.getSharedPreferences("app", Context.MODE_PRIVATE).edit().putBoolean("smartRouting", enabled).apply()
         update { it.copy(smartRouting = enabled) }
+        FrameworkBridge.publish()
+        syncConfig()
     }
     // The provider may receive its first call before Application.onCreate has loaded PodsState.
     internal fun externalBridgeEnabled(context: Context): Boolean =
@@ -514,6 +516,8 @@ object DeviceRepository {
                 calibrated = h.control.spatialCalibrated,
                 calibrationStep = h.spatialCalibrationProgress,
                 calibrationMode = h.spatialStatusCode == 2,
+                calibrationPreparing = h.spatialCalibrationPreparing,
+                collecting = h.spatialCollecting,
                 modeChanging = h.control.spatialPending,
                 headAvailable = h.control.spatialCalibrated,
             )
@@ -542,6 +546,7 @@ object DeviceRepository {
                 earDetectionStatus=if (bound) nextEarStatus else s.earDetectionStatus,
                 conversation=if (bound) nextConv else s.conversation,
                 localBluetoothMac=if (h.localBluetoothMac.isNotBlank()) h.localBluetoothMac else s.localBluetoothMac,
+                vendorSpoofInstalled=h.vendorSpoofInstalled,
                 smartRoutingState=nextSmartRouting,
                 spatial=nextSpatial,
                 wearing=if (bound) nextWearing else s.wearing,
