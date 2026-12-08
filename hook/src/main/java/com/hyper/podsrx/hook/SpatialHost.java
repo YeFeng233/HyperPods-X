@@ -18,6 +18,7 @@ import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.media.AudioAttributes;
+import android.media.AudioPlaybackConfiguration;
 import android.media.Spatializer;
 import android.os.Binder;
 import android.os.Bundle;
@@ -30,6 +31,7 @@ import android.os.RemoteException;
 import android.os.SystemClock;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.List;
 import java.util.Optional;
 
 /** Connects the app's spatial controls and pose stream to the A2DP encoder. */
@@ -58,6 +60,8 @@ final class SpatialHost extends Binder {
     private final SpatialOutputPreference legacy;
     private final BluetoothAdapter adapter;
     private final int appUid;
+    private final int systemUiUid;
+    private final TakeoverPlaybackEvaluator playbackEvaluator = new TakeoverPlaybackEvaluator();
     private final Method getActiveDevice;
     private final Method getCodecStatus;
     private final Method setCodecConfigPreference;
@@ -81,6 +85,8 @@ final class SpatialHost extends Binder {
     private boolean pendingVolumeSync;
     private int volumeSyncEpoch;
     private volatile int audioGateMode = SpatialWire.GATE_ALLOW;
+    private boolean playbackActive;
+    private AudioManager.AudioPlaybackCallback playbackCallback;
     private final ThreadLocal<Boolean> internalProfileAction = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private final Runnable announceChange = this::announceChange;
 
@@ -106,6 +112,7 @@ final class SpatialHost extends Binder {
         legacy = new SpatialOutputPreference();
         adapter = context.getSystemService(BluetoothManager.class).getAdapter();
         appUid = context.getPackageManager().getPackageUid(SpatialWire.APP, 0);
+        systemUiUid = TakeoverPlaybackEvaluator.resolveSystemUiUid(context);
         getActiveDevice = BluetoothA2dp.class.getMethod("getActiveDevice");
         getCodecStatus = BluetoothA2dp.class.getMethod("getCodecStatus", BluetoothDevice.class);
         setCodecConfigPreference = BluetoothA2dp.class.getMethod(
@@ -146,6 +153,7 @@ final class SpatialHost extends Binder {
             if (closed || !ReloadLifecycle.isActive()) return;
             if (HubWire.READY.equals(intent.getAction())) {
                 Compatibility.hubStarted(SystemClock.elapsedRealtime());
+                if (playbackActive) announcePlaybackChange(true);
             }
         }
     };
@@ -220,18 +228,31 @@ final class SpatialHost extends Binder {
             config.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false));
         audio.addOnModeChangedListener(context.getMainExecutor(), modeListener);
         audio.registerAudioDeviceCallback(devices, main);
+        playbackActive = playbackEvaluator.hasTakeoverPlayback(
+            audio.getActivePlaybackConfigurations(), audio, systemUiUid);
+        AudioManager.AudioPlaybackCallback playback = new AudioManager.AudioPlaybackCallback() {
+            @Override public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
+                if (closed || !ReloadLifecycle.isActive()) return;
+                boolean next = playbackEvaluator.hasTakeoverPlayback(configs, audio, systemUiUid);
+                if (next == playbackActive) return;
+                playbackActive = next;
+                announcePlaybackChange(next);
+            }
+        };
+        try {
+            audio.registerAudioPlaybackCallback(playback, main);
+            playbackCallback = playback;
+        } catch (RuntimeException error) {
+            DiagnosticLog.w(TAG, "Bluetooth audio playback monitor unavailable", error);
+        }
         observeMediaRoute();
         refresh();
         adapter.getProfileProxy(context, profileListener, BluetoothProfile.A2DP);
         adapter.getProfileProxy(context, profileListener, BluetoothProfile.HEADSET);
-        try {
-            BroadcastOptions options = BroadcastOptions.makeBasic();
-            options.setShareIdentityEnabled(true);
-            context.sendBroadcast(new Intent(BluetoothAudioWire.READY).setPackage(HubWire.HOST)
-                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND), null, options.toBundle());
-        } catch (RuntimeException error) {
-            DiagnosticLog.w(TAG, "Bluetooth audio ready notice failed", error);
-        }
+        sendAudioNotice(
+            new Intent(BluetoothAudioWire.READY)
+                .putExtra(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE, playbackActive),
+            "Bluetooth audio ready notice failed");
         DiagnosticLog.i(TAG, "Bluetooth audio bridge ready");
     }
 
@@ -370,13 +391,27 @@ final class SpatialHost extends Binder {
 
     private void announceChange() {
         if (closed || !ReloadLifecycle.isActive()) return;
+        sendAudioNotice(new Intent(BluetoothAudioWire.CHANGED), "Spatial state notice failed");
+    }
+
+    private void announcePlaybackChange(boolean active) {
+        if (closed || !ReloadLifecycle.isActive()) return;
+        sendAudioNotice(
+            new Intent(BluetoothAudioWire.PLAYBACK_CHANGED)
+                .putExtra(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE, active),
+            "Bluetooth playback notice failed");
+    }
+
+    private void sendAudioNotice(Intent intent, String failureLog) {
         try {
             BroadcastOptions options = BroadcastOptions.makeBasic();
             options.setShareIdentityEnabled(true);
-            context.sendBroadcast(new Intent(BluetoothAudioWire.CHANGED).setPackage(HubWire.HOST)
-                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND), null, options.toBundle());
+            context.sendBroadcast(
+                intent.setPackage(HubWire.HOST).addFlags(Intent.FLAG_RECEIVER_FOREGROUND),
+                null,
+                options.toBundle());
         } catch (RuntimeException error) {
-            DiagnosticLog.w(TAG, "Spatial state notice failed", error);
+            DiagnosticLog.w(TAG, failureLog, error);
         }
     }
 
@@ -427,6 +462,11 @@ final class SpatialHost extends Binder {
 
     private synchronized Bundle execute(int operation, Bundle request) throws RemoteException {
         if (closed || !ReloadLifecycle.isActive()) return status(false, R.string.hook_motion_bridge_updated);
+        if (operation == SpatialWire.PLAYBACK_QUERY) {
+            Bundle response = status(true, 0);
+            response.putBoolean(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE, playbackActive);
+            return response;
+        }
         if (operation != SpatialWire.POSE) refresh();
         String target = request.getString("address", "");
         if (address.isEmpty() || !address.equalsIgnoreCase(target)) {
@@ -886,6 +926,11 @@ final class SpatialHost extends Binder {
         try { context.unregisterReceiver(routes); } catch (IllegalArgumentException ignored) {}
         audio.removeOnModeChangedListener(modeListener);
         audio.unregisterAudioDeviceCallback(devices);
+        if (playbackCallback != null) {
+            try { audio.unregisterAudioPlaybackCallback(playbackCallback); }
+            catch (RuntimeException ignored) {}
+            playbackCallback = null;
+        }
         if (routingListener != null) {
             try { removeRoutingListener.invoke(audio, routingListener); }
             catch (ReflectiveOperationException | RuntimeException error) {

@@ -285,6 +285,48 @@ public class HubBundlesTest {
         assertFalse(BluetoothAudioWire.isExcludedAudioClientUid(-1, 10099));
     }
 
+    @Test public void takeoverPlaybackAllowsSpeakerZeroVolumeButRejectsClientSilence() {
+        int started = BluetoothAudioWire.PLAYER_STATE_STARTED;
+        int media = 1;
+        int appUid = 10250;
+        int sysUiUid = 10099;
+
+        // Active player passes directly.
+        assertTrue(BluetoothAudioWire.isTakeoverPlaybackActive(true, started, 0, appUid, sysUiUid, media, true));
+
+        // Started player marked isActive=false solely by output volume/mute still triggers takeover.
+        assertTrue(BluetoothAudioWire.isTakeoverPlaybackActive(
+            false, started, BluetoothAudioWire.MUTED_BY_STREAM_VOLUME, appUid, sysUiUid, media, false));
+        assertTrue(BluetoothAudioWire.isTakeoverPlaybackActive(
+            false, started, BluetoothAudioWire.MUTED_BY_PORT_VOLUME, appUid, sysUiUid, media, false));
+        assertTrue(BluetoothAudioWire.isTakeoverPlaybackActive(
+            false, started, BluetoothAudioWire.MUTED_BY_STREAM_MUTED | BluetoothAudioWire.MUTED_BY_MASTER,
+            appUid, sysUiUid, media, false));
+
+        // Client-muted, VolumeShaper-muted, or AppOps-muted players remain excluded even at zero speaker volume.
+        assertFalse(BluetoothAudioWire.isTakeoverPlaybackActive(
+            false, started, BluetoothAudioWire.MUTED_BY_CLIENT_VOLUME, appUid, sysUiUid, media, true));
+        assertFalse(BluetoothAudioWire.isTakeoverPlaybackActive(
+            false, started,
+            BluetoothAudioWire.MUTED_BY_STREAM_VOLUME | BluetoothAudioWire.MUTED_BY_CLIENT_VOLUME,
+            appUid, sysUiUid, media, true));
+        assertFalse(BluetoothAudioWire.isTakeoverPlaybackActive(
+            false, started, BluetoothAudioWire.MUTED_BY_VOLUME_SHAPER, appUid, sysUiUid, media, true));
+        assertFalse(BluetoothAudioWire.isTakeoverPlaybackActive(
+            false, started, BluetoothAudioWire.MUTED_BY_OP_PLAY_AUDIO, appUid, sysUiUid, media, true));
+        assertFalse(BluetoothAudioWire.isTakeoverPlaybackActive(
+            false, started, BluetoothAudioWire.MUTED_BY_OP_CONTROL_AUDIO, appUid, sysUiUid, media, true));
+
+        // Paused/stopped/excluded/non-takeover usages are rejected.
+        assertFalse(BluetoothAudioWire.isTakeoverPlaybackActive(false, 3 /* PAUSED */, 0, appUid, sysUiUid, media, true));
+        assertFalse(BluetoothAudioWire.isTakeoverPlaybackActive(false, started, BluetoothAudioWire.MUTED_BY_STREAM_VOLUME, 1000, sysUiUid, media, true));
+        assertFalse(BluetoothAudioWire.isTakeoverPlaybackActive(false, started, BluetoothAudioWire.MUTED_BY_STREAM_VOLUME, appUid, sysUiUid, 13, true));
+
+        // When mutedBy cannot be read (< 0), fall back to AudioManager.isMusicActive().
+        assertTrue(BluetoothAudioWire.isTakeoverPlaybackActive(false, started, -1, appUid, sysUiUid, media, true));
+        assertFalse(BluetoothAudioWire.isTakeoverPlaybackActive(false, started, -1, appUid, sysUiUid, media, false));
+    }
+
     @Test public void hubWireV2PayloadsSurviveTheTrip() {
         HubBundles.SetControl setControl = HubBundles.SetControl.from(parcel(
             new HubBundles.SetControl(0x0d, new int[]{2, 0, 0, 0}).toBundle()));

@@ -35,12 +35,17 @@ final class SpatialBridgeClient {
         void onSpatialHostLost();
     }
 
+    interface PlaybackListener {
+        void onPlaybackChanged(boolean active);
+    }
+
     private final Context context;
     private final IBinder clientToken = new Binder();
     private final Object lock = new Object();
     private final HandlerThread callbackThread;
     private final Handler callbackHandler;
     private volatile Listener listener;
+    private volatile PlaybackListener playbackListener;
     private volatile boolean closed;
     private IBinder remote;
     private IBinder.DeathRecipient deathRecipient;
@@ -51,11 +56,21 @@ final class SpatialBridgeClient {
             if (getSentFromUid() != Process.BLUETOOTH_UID) return;
             String action = intent.getAction();
             Listener current = listener;
+            PlaybackListener playback = playbackListener;
             if (BluetoothAudioWire.READY.equals(action)) {
                 clearRemote();
                 if (current != null) callbackHandler.post(current::onSpatialHostReady);
+                if (playback != null && intent.hasExtra(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE)) {
+                    boolean active = intent.getBooleanExtra(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE, false);
+                    callbackHandler.post(() -> playback.onPlaybackChanged(active));
+                }
             } else if (BluetoothAudioWire.CHANGED.equals(action)) {
                 if (current != null) callbackHandler.post(current::onSpatialHostChanged);
+            } else if (BluetoothAudioWire.PLAYBACK_CHANGED.equals(action)) {
+                if (playback != null) {
+                    boolean active = intent.getBooleanExtra(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE, false);
+                    callbackHandler.post(() -> playback.onPlaybackChanged(active));
+                }
             }
         }
     };
@@ -71,6 +86,7 @@ final class SpatialBridgeClient {
         SpatialBridgeClient client = new SpatialBridgeClient(context);
         IntentFilter filter = new IntentFilter(BluetoothAudioWire.READY);
         filter.addAction(BluetoothAudioWire.CHANGED);
+        filter.addAction(BluetoothAudioWire.PLAYBACK_CHANGED);
         client.context.registerReceiver(
             client.readyReceiver,
             filter,
@@ -84,6 +100,24 @@ final class SpatialBridgeClient {
 
     void setListener(Listener listener) {
         this.listener = listener;
+    }
+
+    void setPlaybackListener(PlaybackListener listener) {
+        this.playbackListener = listener;
+    }
+
+    void syncPlaybackState() {
+        if (closed || !ReloadLifecycle.isActive()) return;
+        new Thread(() -> {
+            if (closed || !ReloadLifecycle.isActive()) return;
+            Bundle reply = request(SpatialWire.PLAYBACK_QUERY, "", Bundle.EMPTY);
+            if (closed || !ReloadLifecycle.isActive() || !reply.getBoolean("ok", false)) return;
+            PlaybackListener playback = playbackListener;
+            if (playback != null) {
+                boolean active = reply.getBoolean(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE, false);
+                callbackHandler.post(() -> playback.onPlaybackChanged(active));
+            }
+        }, "hyperpods-playback-sync").start();
     }
 
     Bundle query(String address) {
@@ -247,6 +281,10 @@ final class SpatialBridgeClient {
             if (current != null && !closed) {
                 callbackHandler.post(current::onSpatialHostLost);
             }
+            PlaybackListener playback = playbackListener;
+            if (playback != null && !closed) {
+                callbackHandler.post(() -> playback.onPlaybackChanged(false));
+            }
         };
         try {
             binder.linkToDeath(recipient, 0);
@@ -278,6 +316,7 @@ final class SpatialBridgeClient {
     private void close() {
         closed = true;
         listener = null;
+        playbackListener = null;
         try {
             context.unregisterReceiver(readyReceiver);
         } catch (RuntimeException ignored) {}

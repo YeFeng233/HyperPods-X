@@ -16,7 +16,6 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.media.AudioPlaybackConfiguration;
@@ -73,6 +72,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     private final int milinkUid;
     private final int soundSettingsUid;
     private final int systemUiUid;
+    private final boolean hasModifyAudioRouting;
     private final KeyVault keys;
     private final ScanEngine scan;
     private final AdvertisementParser parser = new AdvertisementParser();
@@ -126,10 +126,11 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     private AudioManager audio;
     private AudioManager.AudioPlaybackCallback audioPlaybackCallback;
     private AudioManager.OnModeChangedListener audioModeListener;
+    private final TakeoverPlaybackEvaluator playbackEvaluator = new TakeoverPlaybackEvaluator();
+    private boolean localPlaybackActive;
+    private boolean spatialPlaybackActive;
     private boolean lastMusicActive;
     private int lastAudioMode = AudioManager.MODE_NORMAL;
-    private Method audioConfigIsActive;
-    private Method audioConfigClientUid;
 
     static HubHost install(HyperPodsModule module, Context context, SharedPreferences preferences) throws Exception {
         HubHost host = new HubHost(context, preferences);
@@ -393,10 +394,9 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         try { soundSettings = context.getPackageManager().getPackageUid(HubWire.SOUND_SETTINGS, 0); }
         catch (PackageManager.NameNotFoundException absent) { soundSettings = -1; }
         soundSettingsUid = soundSettings;
-        int systemUi;
-        try { systemUi = context.getPackageManager().getPackageUid("com.android.systemui", 0); }
-        catch (PackageManager.NameNotFoundException absent) { systemUi = -1; }
-        systemUiUid = systemUi;
+        systemUiUid = TakeoverPlaybackEvaluator.resolveSystemUiUid(context);
+        hasModifyAudioRouting = context.checkSelfPermission("android.permission.MODIFY_AUDIO_ROUTING")
+            == PackageManager.PERMISSION_GRANTED;
         keys = new KeyVault(context);
         address = preferences.getString("address", "");
         if (address.isEmpty()) address = keys.address();
@@ -676,7 +676,8 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         boolean competing = interactiveUnlocked && PopupDriver.hasCompetingBluetoothOutput(context, address);
         AudioManager manager = audio != null ? audio : context.getSystemService(AudioManager.class);
         boolean audioConnected = isAudioRouteConnected(manager);
-        boolean phoneAudioActive = manager != null && (manager.isMusicActive() || manager.getMode() != AudioManager.MODE_NORMAL);
+        boolean phoneAudioActive = lastMusicActive
+            || (manager != null && (manager.isMusicActive() || manager.getMode() != AudioManager.MODE_NORMAL));
         String localMac = smartRouting != null ? smartRouting.localBluetoothMac() : "";
         PreConnectDecision decision = ProximityPreConnectPolicy.evaluate(
             status,
@@ -972,20 +973,17 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         AudioManager manager = context.getSystemService(AudioManager.class);
         if (manager == null) return;
         audio = manager;
-        try { audioConfigIsActive = AudioPlaybackConfiguration.class.getMethod("isActive"); }
-        catch (ReflectiveOperationException ignored) { audioConfigIsActive = null; }
-        try { audioConfigClientUid = AudioPlaybackConfiguration.class.getMethod("getClientUid"); }
-        catch (ReflectiveOperationException ignored) { audioConfigClientUid = null; }
-        lastMusicActive = hasTakeoverPlayback(manager.getActivePlaybackConfigurations(), manager);
+        localPlaybackActive = playbackEvaluator.hasTakeoverPlayback(
+            manager.getActivePlaybackConfigurations(), manager, systemUiUid);
+        lastMusicActive = localPlaybackActive;
         lastAudioMode = manager.getMode();
         AudioManager.AudioPlaybackCallback playback = new AudioManager.AudioPlaybackCallback() {
             @Override public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
                 if (closed || !ReloadLifecycle.isActive()) return;
-                boolean nowActive = hasTakeoverPlayback(configs, manager);
-                if (nowActive == lastMusicActive) return;
-                lastMusicActive = nowActive;
-                if (!isSmartRoutingEnabled()) return;
-                notifyAudioActivity(nowActive, false);
+                updatePlaybackActivity(
+                    playbackEvaluator.hasTakeoverPlayback(configs, manager, systemUiUid),
+                    spatialPlaybackActive,
+                    false);
             }
         };
         AudioManager.OnModeChangedListener mode = nextMode -> main.post(() -> {
@@ -993,7 +991,10 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             boolean enteringCall = nextMode != AudioManager.MODE_NORMAL && lastAudioMode == AudioManager.MODE_NORMAL;
             lastAudioMode = nextMode;
             if (!enteringCall || !isSmartRoutingEnabled()) return;
-            notifyAudioActivity(hasTakeoverPlayback(manager.getActivePlaybackConfigurations(), manager), true);
+            boolean localActive = playbackEvaluator.hasTakeoverPlayback(
+                manager.getActivePlaybackConfigurations(), manager, systemUiUid);
+            boolean nowActive = hasModifyAudioRouting ? localActive : (localActive || spatialPlaybackActive);
+            notifyAudioActivity(nowActive, true);
         });
         try {
             manager.registerAudioPlaybackCallback(playback, main);
@@ -1007,36 +1008,27 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         } catch (RuntimeException error) {
             DiagnosticLog.w(TAG, "Host audio mode monitor unavailable", error);
         }
+        if (!hasModifyAudioRouting && spatialClient != null) {
+            spatialClient.setPlaybackListener(active -> main.post(() -> {
+                if (closed || !ReloadLifecycle.isActive()) return;
+                updatePlaybackActivity(localPlaybackActive, active, false);
+            }));
+            spatialClient.syncPlaybackState();
+        }
     }
 
-    private boolean hasTakeoverPlayback(List<AudioPlaybackConfiguration> configs, AudioManager manager) {
-        if (configs == null || configs.isEmpty()) return false;
-        boolean sawActiveGate = audioConfigIsActive != null;
-        for (AudioPlaybackConfiguration config : configs) {
-            if (config == null) continue;
-            if (sawActiveGate) {
-                try {
-                    if (!Boolean.TRUE.equals(audioConfigIsActive.invoke(config))) continue;
-                } catch (ReflectiveOperationException | RuntimeException ignored) {
-                    sawActiveGate = false;
-                }
-            }
-            if (audioConfigClientUid != null) {
-                try {
-                    Object uid = audioConfigClientUid.invoke(config);
-                    if (uid instanceof Integer value && BluetoothAudioWire.isExcludedAudioClientUid(value, systemUiUid)) {
-                        continue;
-                    }
-                } catch (ReflectiveOperationException | RuntimeException ignored) {}
-            }
-            AudioAttributes attrs = config.getAudioAttributes();
-            if (attrs == null || !BluetoothAudioWire.isTakeoverAudioUsage(attrs.getUsage())) continue;
-            if (sawActiveGate || manager.isMusicActive()) return true;
-        }
-        return false;
+    private void updatePlaybackActivity(boolean localActive, boolean spatialActive, boolean enteringCall) {
+        localPlaybackActive = localActive;
+        spatialPlaybackActive = spatialActive;
+        boolean nowActive = hasModifyAudioRouting ? localPlaybackActive : (localPlaybackActive || spatialPlaybackActive);
+        if (!enteringCall && nowActive == lastMusicActive) return;
+        lastMusicActive = nowActive;
+        if (!isSmartRoutingEnabled()) return;
+        notifyAudioActivity(nowActive, enteringCall);
     }
 
     private void stopAudioMonitor() {
+        if (spatialClient != null) spatialClient.setPlaybackListener(null);
         AudioManager manager = audio;
         audio = null;
         if (manager == null) return;
