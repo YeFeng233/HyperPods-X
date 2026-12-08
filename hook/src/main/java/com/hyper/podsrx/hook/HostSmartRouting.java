@@ -25,6 +25,7 @@ import com.hyper.podsrx.protocol.Event;
 import com.hyper.podsrx.protocol.HeadsetPresence;
 import com.hyper.podsrx.protocol.OnDemandRoutingPolicy;
 import com.hyper.podsrx.protocol.PlaybackWakeDecision;
+import com.hyper.podsrx.protocol.Proximity;
 import com.hyper.podsrx.protocol.Reading;
 import com.hyper.podsrx.protocol.SmartRoutingAction;
 import com.hyper.podsrx.protocol.SmartRoutingBannerEffect;
@@ -54,8 +55,9 @@ final class HostSmartRouting {
     private static final long CONNECT_AFTER_HIJACK_MS = 30L;
     private static final long UNMUTE_SETTLE_MS = 60L;
     private static final long TAKEOVER_MUTE_TIMEOUT_MS = 2_500L;
-    private static final long WAKE_SETTLE_MS = 350L;
+    private static final long WAKE_SETTLE_MS = 180L;
     private static final long ON_DEMAND_WAKE_EXPIRE_MS = 12_500L;
+    private static final long PROXIMITY_FRESH_MS = 15_000L;
     private static final long SCREEN_ON_PREWARM_WINDOW_MS = 10_000L;
 
     interface HostBridge {
@@ -104,6 +106,9 @@ final class HostSmartRouting {
     private boolean mutedForTakeOver;
     private boolean hostMusicActive;
     private PendingWake pendingWake;
+    private Proximity latestProximity;
+    private long latestProximityAt;
+    private boolean lidStealthPreWarm;
     private boolean ownsSeen;
     private boolean peersSeen;
     private boolean receiverRegistered;
@@ -210,6 +215,7 @@ final class HostSmartRouting {
         onMain(() -> {
             if (!connected) {
                 if (forReadback) return;
+                lidStealthPreWarm = false;
                 unmuteAfterTakeOver();
                 main.removeCallbacks(retryPlaybackAfterCooldown);
                 main.removeCallbacks(standbyRetireRunnable);
@@ -241,7 +247,38 @@ final class HostSmartRouting {
     }
 
     void onPageFailed() {
-        onMain(this::clearPendingWake);
+        onMain(() -> {
+            lidStealthPreWarm = false;
+            clearPendingWake();
+        });
+    }
+
+    void onLidClosed() {
+        onMain(() -> lidStealthPreWarm = false);
+    }
+
+    void prepareDirectAudioConnect() {
+        onMain(() -> {
+            lidStealthPreWarm = false;
+            screenOnPreWarmUntil = 0L;
+            synchronized (wakePolicy) {
+                wakePolicy.onReclaimedOrAudioConnected();
+            }
+        });
+    }
+
+    void startLidStealthPreWarm() {
+        onMain(() -> {
+            if (!canOperate() || bridge.isControlConnected() || isAudioConnected()) return;
+            lidStealthPreWarm = true;
+            screenOnPreWarmUntil = 0L;
+            String addr = bridge.boundAddress();
+            ioHandler.post(() -> {
+                if (spatialClient != null) spatialClient.setAudioGate(addr, AudioGateMode.BLOCK_STEALTH_CONTROL);
+                bridge.requestWake(WakeIntent.STEALTH_CONTROL, false, false);
+            });
+            scheduleStandbyRetirementCheck();
+        });
     }
 
     void onWearing(Event.Wearing event) {
@@ -251,12 +288,42 @@ final class HostSmartRouting {
             wearCount = event.getInEarCount();
             if (wearCount > 0) {
                 lastKnownOutOfEar = false;
+                if (lidStealthPreWarm && canOperate() && !isAudioConnected() && !isYieldedToPeer()
+                        && !policy.isRemoteCallActive(localBluetoothMac())
+                        && !PopupDriver.hasCompetingBluetoothOutput(context, bridge.boundAddress())) {
+                    lidStealthPreWarm = false;
+                    DiagnosticLog.i(TAG, "Promoting SmartRouting lid stealth pre-warm on wearing");
+                    takeOver(false, false);
+                    return;
+                }
             } else if (previous > 0) {
                 synchronized (wakePolicy) {
                     wakePolicy.touchStandbyGrace(SystemClock.elapsedRealtime());
                 }
             }
             scheduleStandbyRetirementCheck();
+        });
+    }
+
+    void onProximityStatus(Proximity status) {
+        onMain(() -> {
+            if (closed || status == null) return;
+            latestProximity = status;
+            latestProximityAt = SystemClock.elapsedRealtime();
+            if (Boolean.TRUE.equals(bridge.lidOpen())) {
+                lastKnownOutOfEar = false;
+            }
+            if (lidStealthPreWarm && status.getInEar() && !status.getRemoteAudioActive()
+                    && canOperate() && !isAudioConnected() && !isYieldedToPeer()
+                    && !PopupDriver.hasCompetingBluetoothOutput(context, bridge.boundAddress())) {
+                lidStealthPreWarm = false;
+                DiagnosticLog.i(TAG, "Promoting SmartRouting lid stealth pre-warm on BLE in-ear");
+                takeOver(false, false);
+                return;
+            }
+            if (screenOnPreWarmUntil > SystemClock.elapsedRealtime()) {
+                maybePreWarmOnScreenOn();
+            }
         });
     }
 
@@ -278,11 +345,10 @@ final class HostSmartRouting {
             if (!isActive()) return;
             String selfMac = localBluetoothMac();
             List<SmartRoutingAction> actions = policy.onConnectedDevices(selfMac, event);
-            SmartRoutingSnapshot snap = policy.snapshot(selfMac);
             peersSeen = true;
             bridge.onSmartRoutingStateChanged();
             dispatch(actions);
-            if (pendingWake != null && (ownsSeen || snap.getRemotePeerCount() > 0)) {
+            if (pendingWake != null && (ownsSeen || peersSeen)) {
                 main.removeCallbacks(settleWakeRunnable);
                 executePendingTakeOver();
             }
@@ -539,8 +605,20 @@ final class HostSmartRouting {
         main.removeCallbacks(expireWakeRunnable);
         main.postDelayed(expireWakeRunnable, ON_DEMAND_WAKE_EXPIRE_MS);
         String addr = bridge.boundAddress();
+        boolean idleNoRemotePeers = latestProximity != null
+            && (now - latestProximityAt) < PROXIMITY_FRESH_MS
+            && latestProximity.getSourceCount() == 0
+            && !latestProximity.getRemoteAudioActive();
         ioHandler.post(() -> {
-            if (spatialClient != null) spatialClient.setAudioGate(addr, AudioGateMode.BLOCK_STEALTH_CONTROL);
+            if (spatialClient != null) {
+                spatialClient.setAudioGate(
+                    addr,
+                    idleNoRemotePeers ? AudioGateMode.ALLOW : AudioGateMode.BLOCK_STEALTH_CONTROL
+                );
+            }
+            if (idleNoRemotePeers) {
+                PopupDriver.reconnectProfiles(context, addr);
+            }
             if (!bridge.requestWake(WakeIntent.AUDIO_TAKEOVER, manual, reverse)) {
                 onMain(this::clearPendingWake);
             }

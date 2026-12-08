@@ -80,6 +80,28 @@ class ProtocolTest {
         val p = ByteArray(27).also { it[0]=7;it[1]=25;it[6]=-1;it[7]=15 }
         assertTrue(ProximityCodec.decode(p)!!.batteries.all { it.level == null })
     }
+    @Test fun proximityDecodesEarCaseSourceCountAndAudioState() {
+        val p = ByteArray(27).also {
+            it[0] = 7
+            it[1] = 25
+            it[3] = 0x27
+            it[4] = 0x20
+            it[5] = 0x13 // primaryInEar + secondaryInCase
+            it[6] = 0xAA.toByte()
+            it[7] = 0x98.toByte()
+            it[8] = 0x31 // lid open
+            it[10] = 0x05 // sourceCount=1, audioState=1 (A2DP)
+        }
+        val decoded = ProximityCodec.decode(p)!!
+        assertTrue(decoded.lidOpen)
+        assertTrue(decoded.inEar)
+        assertFalse(decoded.primaryInCase)
+        assertTrue(decoded.secondaryInCase)
+        assertEquals(1, decoded.sourceCount)
+        assertEquals(1, decoded.audioState)
+        assertTrue(decoded.remoteAudioActive)
+        assertEquals("", decoded.lastConnectSuffix)
+    }
     @Test fun malformedAddressesAndKeysNeverCrashScanning() {
         assertFalse(ProximityCodec.matchesIdentity("invalid",ByteArray(16)))
         assertFalse(ProximityCodec.matchesIdentity("AA:BB:CC:DD:EE:FF",ByteArray(2)))

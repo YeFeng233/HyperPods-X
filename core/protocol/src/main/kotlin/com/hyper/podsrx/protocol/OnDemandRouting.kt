@@ -80,6 +80,57 @@ data class HeadsetPresence(
     }
 }
 
+enum class PreConnectDecision {
+    /** Do not connect automatically (e.g. busy on another device, already connected, or disabled). */
+    NONE,
+
+    /** Pre-warm BR/EDR ACL + AACP without taking over local audio route (while phone plays speaker audio and buds are not in ear). */
+    STEALTH_PREWARM,
+
+    /** Connect audio profiles (A2DP/HFP) and AACP immediately. */
+    AUDIO_CONNECT,
+}
+
+object ProximityPreConnectPolicy {
+    /**
+     * Matches Apple's Smart Routing connection eligibility on lid-open / nearby discovery:
+     * - Never steal while another device is actively streaming audio (`audioState != 0`).
+     * - Connect only when the headset is idle (`sourceCount == 0`) or was last routed to this host.
+     * - If buds are not yet in ear while the phone is playing speaker audio, pre-warm ACL + AACP
+     *   stealthily instead of interrupting speaker output, then promote to A2DP upon wearing.
+     */
+    @JvmStatic
+    fun evaluate(
+        proximity: Proximity?,
+        localMac: String?,
+        autoConnect: Boolean,
+        interactiveUnlocked: Boolean,
+        competingBluetoothOutput: Boolean,
+        controlConnected: Boolean,
+        audioConnected: Boolean,
+        phoneAudioActive: Boolean,
+        canStealthGate: Boolean,
+    ): PreConnectDecision {
+        if (!autoConnect || !interactiveUnlocked || competingBluetoothOutput) return PreConnectDecision.NONE
+        if (audioConnected) return PreConnectDecision.NONE
+        if (proximity == null) {
+            return if (controlConnected) PreConnectDecision.NONE else PreConnectDecision.AUDIO_CONNECT
+        }
+        if (!proximity.lidOpen && !proximity.inEar) return PreConnectDecision.NONE
+        if (proximity.remoteAudioActive) return PreConnectDecision.NONE
+        val eligible = proximity.sourceCount == 0 || proximity.lastConnectMatches(localMac)
+        if (!eligible) return PreConnectDecision.NONE
+        if (!proximity.inEar && phoneAudioActive) {
+            return if (canStealthGate && !controlConnected) {
+                PreConnectDecision.STEALTH_PREWARM
+            } else {
+                PreConnectDecision.NONE
+            }
+        }
+        return PreConnectDecision.AUDIO_CONNECT
+    }
+}
+
 sealed interface PlaybackWakeDecision {
     data object None : PlaybackWakeDecision
     data class DebounceWait(val delayMs: Long) : PlaybackWakeDecision

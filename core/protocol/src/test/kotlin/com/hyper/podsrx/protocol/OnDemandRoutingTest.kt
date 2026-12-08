@@ -169,4 +169,94 @@ class OnDemandRoutingTest {
             ),
         )
     }
+
+    @Test
+    fun proximityPreConnectMatchesAppleSmartRoutingRules() {
+        val idleInCase = Proximity(
+            modelId = 0x2720,
+            lidOpen = true,
+            batteries = emptyList(),
+            precise = true,
+            inEar = false,
+            primaryInCase = true,
+            secondaryInCase = true,
+            sourceCount = 0,
+            audioState = 0,
+        )
+        // Phone silent -> immediate AUDIO_CONNECT even while still in case
+        assertEquals(
+            PreConnectDecision.AUDIO_CONNECT,
+            ProximityPreConnectPolicy.evaluate(
+                proximity = idleInCase,
+                localMac = "AA:BB:CC:DD:EE:FF",
+                autoConnect = true,
+                interactiveUnlocked = true,
+                competingBluetoothOutput = false,
+                controlConnected = false,
+                audioConnected = false,
+                phoneAudioActive = false,
+                canStealthGate = true,
+            ),
+        )
+        // Phone playing speaker audio + not in ear -> STEALTH_PREWARM (avoid hijacking speaker)
+        assertEquals(
+            PreConnectDecision.STEALTH_PREWARM,
+            ProximityPreConnectPolicy.evaluate(
+                proximity = idleInCase,
+                localMac = "AA:BB:CC:DD:EE:FF",
+                autoConnect = true,
+                interactiveUnlocked = true,
+                competingBluetoothOutput = false,
+                controlConnected = false,
+                audioConnected = false,
+                phoneAudioActive = true,
+                canStealthGate = true,
+            ),
+        )
+        // Once put in ear -> AUDIO_CONNECT immediately even if phone was playing speaker audio
+        assertEquals(
+            PreConnectDecision.AUDIO_CONNECT,
+            ProximityPreConnectPolicy.evaluate(
+                proximity = idleInCase.copy(inEar = true, primaryInCase = false),
+                localMac = "AA:BB:CC:DD:EE:FF",
+                autoConnect = true,
+                interactiveUnlocked = true,
+                competingBluetoothOutput = false,
+                controlConnected = true,
+                audioConnected = false,
+                phoneAudioActive = true,
+                canStealthGate = true,
+            ),
+        )
+        // Remote device actively streaming -> NONE (do not steal)
+        assertEquals(
+            PreConnectDecision.NONE,
+            ProximityPreConnectPolicy.evaluate(
+                proximity = idleInCase.copy(sourceCount = 1, audioState = 1, lastConnectSuffix = "11:22:33"),
+                localMac = "AA:BB:CC:DD:EE:FF",
+                autoConnect = true,
+                interactiveUnlocked = true,
+                competingBluetoothOutput = false,
+                controlConnected = false,
+                audioConnected = false,
+                phoneAudioActive = false,
+                canStealthGate = true,
+            ),
+        )
+        // Idle link whose last route matches local MAC -> AUDIO_CONNECT
+        assertEquals(
+            PreConnectDecision.AUDIO_CONNECT,
+            ProximityPreConnectPolicy.evaluate(
+                proximity = idleInCase.copy(sourceCount = 1, audioState = 0, lastConnectSuffix = "DD:EE:FF"),
+                localMac = "AA:BB:CC:DD:EE:FF",
+                autoConnect = true,
+                interactiveUnlocked = true,
+                competingBluetoothOutput = false,
+                controlConnected = false,
+                audioConnected = false,
+                phoneAudioActive = false,
+                canStealthGate = true,
+            ),
+        )
+    }
 }

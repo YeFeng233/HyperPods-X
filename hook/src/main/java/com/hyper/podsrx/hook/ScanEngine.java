@@ -31,6 +31,7 @@ final class ScanEngine {
         /** Main thread. */
         void onResult(ScanResult result, String source);
         void onScreen(boolean on);
+        default void onUserUnlocked() {}
         void onTick();
         void onModeChanged(int mode);
         /** The bound headset's link came up. */
@@ -48,7 +49,7 @@ final class ScanEngine {
     private static final long REFRESH_MS = 270_000;
     private static final long RETRY_MS = 5000;
     private static final long TICK_MS = 10_000;
-    private static final long DORMANT_BURST_MS = 15_000;
+    private static final long DORMANT_BURST_MS = 45_000;
 
     private final Context context;
     private final Listener listener;
@@ -98,6 +99,7 @@ final class ScanEngine {
         };
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_ON);
         filter.addAction(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
         filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
         filter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
         context.registerReceiver(receiver, filter, null, main, Context.RECEIVER_NOT_EXPORTED);
@@ -150,6 +152,11 @@ final class ScanEngine {
             screenOn = false;
             listener.onScreen(false);
             main.removeCallbacks(tick);
+            evaluate();
+        } else if (Intent.ACTION_USER_PRESENT.equals(action)) {
+            screenOn = true;
+            screenOnAtMs = SystemClock.elapsedRealtime();
+            listener.onUserUnlocked();
             evaluate();
         } else if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
             evaluate();
@@ -211,7 +218,7 @@ final class ScanEngine {
         liveStartedAt = SystemClock.elapsedRealtime();
         try {
             scanner.startScan(Collections.singletonList(new ScanFilter.Builder().setManufacturerData(0x004c, pattern, mask).build()),
-                new ScanSettings.Builder().setScanMode(idle ? ScanSettings.SCAN_MODE_LOW_POWER : ScanSettings.SCAN_MODE_LOW_LATENCY)
+                new ScanSettings.Builder().setScanMode(idle ? ScanSettings.SCAN_MODE_BALANCED : ScanSettings.SCAN_MODE_LOW_LATENCY)
                     .setLegacy(true).setReportDelay(0).build(), callback);
             starts++;
         } catch (RuntimeException error) {

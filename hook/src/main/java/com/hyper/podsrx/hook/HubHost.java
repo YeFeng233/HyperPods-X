@@ -17,6 +17,7 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.media.AudioPlaybackConfiguration;
 import android.os.Binder;
@@ -37,7 +38,9 @@ import com.hyper.podsrx.protocol.BatteryLedger;
 import com.hyper.podsrx.protocol.CaseThrottle;
 import com.hyper.podsrx.protocol.Event;
 import com.hyper.podsrx.protocol.OnDemandRoutingPolicy;
+import com.hyper.podsrx.protocol.PreConnectDecision;
 import com.hyper.podsrx.protocol.Proximity;
+import com.hyper.podsrx.protocol.ProximityPreConnectPolicy;
 import com.hyper.podsrx.protocol.Reading;
 import com.hyper.podsrx.protocol.WakeIntent;
 import java.lang.reflect.Method;
@@ -116,6 +119,10 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
     // Main thread only.
     private HubBundles.State announced = HubBundles.State.EMPTY;
     private boolean notifyPending;
+    private volatile Proximity latestProximity;
+    private boolean lidPreConnectAttempted;
+    private boolean lidStealthPreWarm;
+    private long lastAutoPreConnectAt = Long.MIN_VALUE / 2;
     private AudioManager audio;
     private AudioManager.AudioPlaybackCallback audioPlaybackCallback;
     private AudioManager.OnModeChangedListener audioModeListener;
@@ -240,6 +247,9 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                     if (host.conversation != null) host.conversation.onWearing(wearing);
                     if (host.smartRouting != null) host.smartRouting.onWearing(wearing);
                     if (host.spatialTracker != null) host.spatialTracker.onWearing(wearing);
+                    if (wearing != null && wearing.getInEarCount() > 0 && !host.isSmartRoutingEnabled()) {
+                        host.main.post(host::promoteLidStealthIfReady);
+                    }
                 }
 
                 @Override public void onConversationEvent(Event.Conversation conv) {
@@ -600,9 +610,13 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             lastHeardAt = now;
         }
         if (!lid.observe(status.getLidOpen(), capturedAt, source)) return;
+        latestProximity = status;
         synchronized (this) { ledger.apply(status.getBatteries(), status.getPrecise(), false, now); }
         alert();
-        if (smartRouting != null) smartRouting.onProximityHeard();
+        if (smartRouting != null) smartRouting.onProximityStatus(status);
+        if (lidStealthPreWarm && status.getInEar() && !status.getRemoteAudioActive() && !isSmartRoutingEnabled()) {
+            promoteLidStealthIfReady();
+        }
     }
 
     @Override public void caseStatus(List<Battery> values, String source) {
@@ -633,14 +647,112 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         int popup = showLidPopup(interactive, locked);
         callApp(HubWire.ON_LID, HubBundles.lid(HubBundles.LID_EVENT_OPENED, popup));
         publish();
-        if (preferences.getBoolean("auto_connect", true)) {
-            if (interactive && !locked && appForeground()) {
-                try { PopupDriver.reconnectProfiles(context, address); }
-                catch (RuntimeException error) { DiagnosticLog.w(TAG, "Automatic profile reconnect failed", error); }
-            } else {
-                DiagnosticLog.i(TAG, "Skipped automatic profile reconnect while the phone is not in use");
-            }
+        maybeAutoPreConnect(latestProximity, "opened");
+    }
+
+    @Override public void baselineOpen() {
+        maybeAutoPreConnect(latestProximity, "baseline");
+    }
+
+    @Override public void onUserUnlocked() {
+        if (Boolean.TRUE.equals(lid.open())) {
+            maybeAutoPreConnect(latestProximity, "unlock");
         }
+    }
+
+    private void maybeAutoPreConnect(Proximity status, String trigger) {
+        if (closed || address.isEmpty()) return;
+        long now = SystemClock.elapsedRealtime();
+        boolean realOpen = "opened".equals(trigger);
+        if (realOpen) {
+            if (now - lastAutoPreConnectAt < 3_000L) return;
+        } else {
+            if (lidPreConnectAttempted || now - lastAutoPreConnectAt < 30_000L) return;
+        }
+        boolean autoConnect = preferences.getBoolean("auto_connect", true);
+        boolean locked = context.getSystemService(KeyguardManager.class).isKeyguardLocked();
+        boolean interactive = context.getSystemService(PowerManager.class).isInteractive();
+        boolean interactiveUnlocked = interactive && !locked;
+        boolean competing = interactiveUnlocked && PopupDriver.hasCompetingBluetoothOutput(context, address);
+        AudioManager manager = audio != null ? audio : context.getSystemService(AudioManager.class);
+        boolean audioConnected = isAudioRouteConnected(manager);
+        boolean phoneAudioActive = manager != null && (manager.isMusicActive() || manager.getMode() != AudioManager.MODE_NORMAL);
+        String localMac = smartRouting != null ? smartRouting.localBluetoothMac() : "";
+        PreConnectDecision decision = ProximityPreConnectPolicy.evaluate(
+            status,
+            localMac,
+            autoConnect,
+            interactiveUnlocked,
+            competing,
+            controlConnected(),
+            audioConnected,
+            phoneAudioActive,
+            spatialClient != null
+        );
+        if (decision == PreConnectDecision.NONE) {
+            if (realOpen && autoConnect && interactiveUnlocked && !competing && !audioConnected && status != null) {
+                DiagnosticLog.i(TAG, "Skipped auto pre-connect (" + trigger + "): sources="
+                    + status.getSourceCount() + " audioState=" + status.getAudioState() + " inEar=" + status.getInEar());
+            } else if (realOpen && autoConnect && !interactiveUnlocked) {
+                DiagnosticLog.i(TAG, "Skipped automatic profile reconnect while the phone is locked/asleep");
+            }
+            return;
+        }
+        lidPreConnectAttempted = true;
+        lastAutoPreConnectAt = now;
+        if (decision == PreConnectDecision.STEALTH_PREWARM) {
+            DiagnosticLog.i(TAG, "Starting Mac-like stealth pre-warm (" + trigger + ")");
+            if (isSmartRoutingEnabled() && smartRouting != null) {
+                lidStealthPreWarm = false;
+                smartRouting.startLidStealthPreWarm();
+            } else if (controlSession != null) {
+                lidStealthPreWarm = true;
+                controlSession.requestStealthPreWarm(address);
+            }
+            return;
+        }
+        lidStealthPreWarm = false;
+        DiagnosticLog.i(TAG, "Starting immediate audio+control pre-connect (" + trigger + ")");
+        if (smartRouting != null) smartRouting.prepareDirectAudioConnect();
+        if (controlSession != null) {
+            controlSession.connectAudioAndControl(address);
+        } else {
+            try { PopupDriver.reconnectProfiles(context, address); }
+            catch (RuntimeException error) { DiagnosticLog.w(TAG, "Automatic profile reconnect failed", error); }
+        }
+    }
+
+    private void promoteLidStealthIfReady() {
+        if (closed || !lidStealthPreWarm || address.isEmpty()) return;
+        boolean locked = context.getSystemService(KeyguardManager.class).isKeyguardLocked();
+        boolean interactive = context.getSystemService(PowerManager.class).isInteractive();
+        if (!interactive || locked || PopupDriver.hasCompetingBluetoothOutput(context, address)) return;
+        AudioManager manager = audio != null ? audio : context.getSystemService(AudioManager.class);
+        if (isAudioRouteConnected(manager)) {
+            lidStealthPreWarm = false;
+            return;
+        }
+        lidStealthPreWarm = false;
+        DiagnosticLog.i(TAG, "Promoting lid stealth pre-warm on wearing");
+        if (controlSession != null) {
+            controlSession.connectAudioAndControl(address);
+        } else {
+            try { PopupDriver.reconnectProfiles(context, address); }
+            catch (RuntimeException error) { DiagnosticLog.w(TAG, "Stealth promotion reconnect failed", error); }
+        }
+    }
+
+    private boolean isAudioRouteConnected(AudioManager manager) {
+        if (spatialTracker != null && spatialTracker.audioRoute()) return true;
+        if (manager == null || address.isEmpty()) return false;
+        try {
+            for (AudioDeviceInfo info : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                if (info.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP && address.equalsIgnoreCase(info.getAddress())) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        return false;
     }
 
     private int showLidPopup(boolean interactive, boolean locked) {
@@ -674,18 +786,18 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         return foreground.desktop() ? HubBundles.LID_POPUP_NOTIFICATION : HubBundles.LID_POPUP_SILENT;
     }
 
-    private boolean appForeground() {
-        return preferences.getBoolean("app_foreground", false)
-                && System.currentTimeMillis() - preferences.getLong("app_foreground_at", 0L) < 10_000L;
-    }
-
     @Override public void confirmed() {
         if (controlSession != null) controlSession.reconnectIfClosed();
         callApp(HubWire.ON_LID, HubBundles.lid(HubBundles.LID_EVENT_CONFIRMED, HubBundles.LID_POPUP_SILENT));
     }
 
     @Override public void closed(boolean changed, boolean repeat) {
-        if (changed) PopupDriver.close(context);
+        if (changed) {
+            PopupDriver.close(context);
+            lidPreConnectAttempted = false;
+            lidStealthPreWarm = false;
+            if (smartRouting != null) smartRouting.onLidClosed();
+        }
         if (changed && !repeat) {
             callApp(HubWire.ON_LID, HubBundles.lid(HubBundles.LID_EVENT_CLOSED, HubBundles.LID_POPUP_SILENT));
             publish();
@@ -696,6 +808,11 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
 
     @Override public void onScreen(boolean on) {
         lid.screen(on);
+        if (!on) {
+            lidPreConnectAttempted = false;
+            lidStealthPreWarm = false;
+            if (smartRouting != null) smartRouting.onLidClosed();
+        }
         // Nothing was heard with the scans off; the readings age again from now.
         if (on) synchronized (this) { ledger.touch(SystemClock.elapsedRealtime()); }
         sight();
@@ -1028,6 +1145,12 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         ledger.clear();
         alerts = notifier.restore(next);
         product = -1;
+        latestProximity = null;
+        main.post(() -> {
+            lidPreConnectAttempted = false;
+            lidStealthPreWarm = false;
+            lastAutoPreConnectAt = Long.MIN_VALUE / 2;
+        });
         DiagnosticLog.i(TAG, "Hub bound to a new headset");
     }
 
@@ -1040,7 +1163,13 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             keys.forgetUnless("");
             ledger.clear();
             product = -1;
+            latestProximity = null;
         }
+        main.post(() -> {
+            lidPreConnectAttempted = false;
+            lidStealthPreWarm = false;
+            lastAutoPreConnectAt = Long.MIN_VALUE / 2;
+        });
         publish();
         scan.refresh();
     }

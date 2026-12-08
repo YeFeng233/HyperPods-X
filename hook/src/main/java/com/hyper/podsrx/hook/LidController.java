@@ -14,6 +14,8 @@ final class LidController {
     interface Actions {
         /** A real open, not the first state heard after the screen came on. */
         void opened();
+        /** First state heard after screen-on was already open; skip popup, allow idle auto-connect. */
+        default void baselineOpen() {}
         /** The lid stayed open through the settle. */
         void confirmed();
         /** [repeat] is true for the follow-up closes of one closing. */
@@ -78,7 +80,10 @@ final class LidController {
         Long settle = lid.confirmationDelay(now);
         if (lidOpen && changed) {
             main.removeCallbacksAndMessages(closeToken);
-            if (settle != null && !baseline) actions.opened();
+            if (settle != null) {
+                if (baseline) actions.baselineOpen();
+                else actions.opened();
+            }
         }
         if (settle != null) main.postDelayed(confirm, settle);
         return true;

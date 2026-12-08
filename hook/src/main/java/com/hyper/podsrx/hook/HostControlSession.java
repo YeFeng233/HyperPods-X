@@ -52,12 +52,12 @@ import java.util.concurrent.atomic.AtomicLong;
 final class HostControlSession {
     private static final String TAG = "HyperPods-X";
     private static final UUID AACP_UUID = UUID.fromString("74ec2172-0bad-4d01-8f77-997b2be0722a");
-    private static final long HANDSHAKE_INTERVAL_MS = 60L;
-    private static final long KEY_REQUEST_DELAY_MS = 150L;
+    private static final long HANDSHAKE_INTERVAL_MS = 30L;
+    private static final long KEY_REQUEST_DELAY_MS = 100L;
     private static final long NATIVE_SETTING_READBACK_MS = 500L;
     private static final long SILENT_HANDSHAKE_MS = 5000L;
-    private static final long AUDIO_WAIT_MS = 3000L;
-    private static final long PHONE_RECHECK_MS = 5000L;
+    private static final long AUDIO_WAIT_MS = 1500L;
+    private static final long PHONE_RECHECK_MS = 1500L;
     private static final long ON_DEMAND_PAGE_TIMEOUT_MS = 8000L;
     private static final long NORMAL_PAGE_TIMEOUT_MS = 12000L;
     private static final long DEFERRED_CONTROL_TTL_MS = 30000L;
@@ -505,6 +505,36 @@ final class HostControlSession {
         return accepted;
     }
 
+    /** Clears audio gates on ioHandler before triggering OS A2DP/HFP profile connection. */
+    void connectAudioAndControl(String targetAddress) {
+        if (closed || targetAddress == null || targetAddress.isEmpty()) return;
+        synchronized (wakePolicy) {
+            wakePolicy.onReclaimedOrAudioConnected();
+        }
+        ioHandler.post(() -> {
+            if (closed || !matchesBound(targetAddress)) return;
+            if (spatialClient != null) {
+                spatialClient.setAudioGate(targetAddress, AudioGateMode.ALLOW);
+            }
+            PopupDriver.reconnectProfiles(context, targetAddress);
+            if (!nativeAttached && directSocket == null) {
+                scheduleConnect(0);
+            }
+        });
+    }
+
+    /** Arms stealth ACL+AACP pre-warm while keeping speaker audio unhijacked until wearing. */
+    void requestStealthPreWarm(String targetAddress) {
+        if (closed || targetAddress == null || targetAddress.isEmpty()) return;
+        ioHandler.post(() -> {
+            if (closed || !matchesBound(targetAddress)) return;
+            if (spatialClient != null) {
+                spatialClient.setAudioGate(targetAddress, AudioGateMode.BLOCK_STEALTH_CONTROL);
+            }
+            requestWake(WakeIntent.STEALTH_CONTROL, false, false);
+        });
+    }
+
     boolean retireStandby() {
         synchronized (wakePolicy) {
             wakePolicy.onStandbyRetired();
@@ -744,7 +774,7 @@ final class HostControlSession {
         }
 
         activePageAttempt = isOnDemandPage;
-        if (isOnDemandWake && spatialClient != null) {
+        if (currentIntent == WakeIntent.STEALTH_CONTROL && spatialClient != null) {
             spatialClient.setAudioGate(targetAddr, AudioGateMode.BLOCK_STEALTH_CONTROL);
         }
 
@@ -806,7 +836,7 @@ final class HostControlSession {
                     writePacket(Aacp.INSTANCE.keyRequest(4));
                 } catch (IOException ignored) {}
             }, KEY_REQUEST_DELAY_MS);
-            ioHandler.postDelayed(this::flushDeferredControlIfReady, 250L);
+            ioHandler.postDelayed(this::flushDeferredControlIfReady, 120L);
 
             watchdogTask = () -> {
                 if (closed || directSocket != socket || settled.get()) return;
