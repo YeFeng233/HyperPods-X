@@ -184,12 +184,34 @@ class ControlCommands(private val allowed: (Int, List<Int>) -> Boolean, private 
         /** How long the reopened channel may take to report the settings again. */
         const val READBACK_WINDOW_MS = 5000L
 
+        @JvmStatic
+        fun valuesForWrite(id: Int, value: Int, current: List<Int>): List<Int> =
+            // LibrePods sends AUTO_ANC_STRENGTH as one byte; the packet encoder zero-pads it.
+            if (id == ADAPTIVE) listOf(value) else listOf(value) + current.drop(1).take(3)
+
+        @JvmStatic
+        fun allowed(id: Int, values: List<Int>): Boolean {
+            if (values.size !in 1..4 || !values.all { it in 0..255 }) return false
+            val v0 = values[0]
+            return when (id) {
+                0x0d -> v0 in 1..4
+                0x1b, 0x28, 0x26, 0x34, 0x0a, 0x25, 0x35 -> v0 in 1..2
+                0x01, 0x17, 0x18, 0x23 -> v0 in 0..2
+                0x2e -> v0 in 0..100
+                0x1f -> v0 in 15..100
+                else -> false
+            }
+        }
+
+        @JvmStatic
         fun adaptiveStrength(controls: Map<Int, List<Int>>): Int? =
             controls[ADAPTIVE]?.firstOrNull()?.takeIf { it in 0..100 }
 
+        @JvmStatic
         fun canAdjustAdaptive(connected: Boolean, controls: Map<Int, List<Int>>, pending: Set<Int>): Boolean =
             connected && controls[MODE]?.firstOrNull() == 4 && adaptiveStrength(controls) != null && MODE !in pending
 
+        @JvmStatic
         fun shouldSendAdaptive(value: Int, reported: Int?, target: Int?): Boolean =
             value != target && (target != null || value != reported)
     }

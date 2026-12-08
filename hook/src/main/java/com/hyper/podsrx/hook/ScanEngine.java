@@ -31,12 +31,14 @@ final class ScanEngine {
         /** Main thread. */
         void onResult(ScanResult result, String source);
         void onScreen(boolean on);
+        default void onUserUnlocked() {}
         void onTick();
         void onModeChanged(int mode);
         /** The bound headset's link came up. */
         void onLinked();
         boolean bound();
         boolean controlConnected();
+        default boolean smartRoutingStandby() { return false; }
         String address();
     }
 
@@ -47,6 +49,7 @@ final class ScanEngine {
     private static final long REFRESH_MS = 270_000;
     private static final long RETRY_MS = 5000;
     private static final long TICK_MS = 10_000;
+    private static final long DORMANT_BURST_MS = 45_000;
 
     private final Context context;
     private final Listener listener;
@@ -59,6 +62,8 @@ final class ScanEngine {
     private ScanCallback live, box;
     private boolean liveIdle;
     private long liveStartedAt = Long.MIN_VALUE / 2, boxStartedAt = Long.MIN_VALUE / 2;
+    private long lastHeardMs = Long.MIN_VALUE / 2;
+    private long screenOnAtMs = Long.MIN_VALUE / 2;
     private int starts;
     private final Runnable evaluate = this::evaluate;
     private final Runnable tick = new Runnable() {
@@ -84,6 +89,7 @@ final class ScanEngine {
 
     void start() {
         screenOn = context.getSystemService(PowerManager.class).isInteractive();
+        if (screenOn) screenOnAtMs = SystemClock.elapsedRealtime();
         receiver = new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent intent) {
                 if (closed || !ReloadLifecycle.isActive()) return;
@@ -93,6 +99,7 @@ final class ScanEngine {
         };
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_ON);
         filter.addAction(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
         filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
         filter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
         context.registerReceiver(receiver, filter, null, main, Context.RECEIVER_NOT_EXPORTED);
@@ -121,7 +128,9 @@ final class ScanEngine {
 
     /** The bound headset was heard; a quiet scan goes back to full duty. */
     void heard() {
-        presence.heard(SystemClock.elapsedRealtime());
+        long now = SystemClock.elapsedRealtime();
+        lastHeardMs = now;
+        presence.heard(now);
         if (live != null && liveIdle) evaluate();
     }
 
@@ -134,6 +143,7 @@ final class ScanEngine {
         String action = intent.getAction();
         if (Intent.ACTION_SCREEN_ON.equals(action)) {
             screenOn = true;
+            screenOnAtMs = SystemClock.elapsedRealtime();
             listener.onScreen(true);
             main.removeCallbacks(tick);
             main.postDelayed(tick, TICK_MS);
@@ -142,6 +152,11 @@ final class ScanEngine {
             screenOn = false;
             listener.onScreen(false);
             main.removeCallbacks(tick);
+            evaluate();
+        } else if (Intent.ACTION_USER_PRESENT.equals(action)) {
+            screenOn = true;
+            screenOnAtMs = SystemClock.elapsedRealtime();
+            listener.onUserUnlocked();
             evaluate();
         } else if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
             evaluate();
@@ -164,7 +179,11 @@ final class ScanEngine {
             stopBox();
         } else {
             BluetoothLeScanner scanner = adapter.getBluetoothLeScanner();
-            boolean idle = presence.shouldIdle(SystemClock.elapsedRealtime(), listener.controlConnected());
+            long now = SystemClock.elapsedRealtime();
+            boolean controlUp = listener.controlConnected();
+            long recentWakeMs = Math.max(lastHeardMs, screenOnAtMs);
+            boolean dormantLowPower = !controlUp && listener.smartRoutingStandby() && (now - recentWakeMs >= DORMANT_BURST_MS);
+            boolean idle = dormantLowPower || presence.shouldIdle(now, controlUp);
             if (live != null && liveIdle != idle) stopLive();
             if (scanner != null) {
                 if (live == null) startLive(scanner, idle);
@@ -199,7 +218,7 @@ final class ScanEngine {
         liveStartedAt = SystemClock.elapsedRealtime();
         try {
             scanner.startScan(Collections.singletonList(new ScanFilter.Builder().setManufacturerData(0x004c, pattern, mask).build()),
-                new ScanSettings.Builder().setScanMode(idle ? ScanSettings.SCAN_MODE_LOW_POWER : ScanSettings.SCAN_MODE_LOW_LATENCY)
+                new ScanSettings.Builder().setScanMode(idle ? ScanSettings.SCAN_MODE_BALANCED : ScanSettings.SCAN_MODE_LOW_LATENCY)
                     .setLegacy(true).setReportDelay(0).build(), callback);
             starts++;
         } catch (RuntimeException error) {

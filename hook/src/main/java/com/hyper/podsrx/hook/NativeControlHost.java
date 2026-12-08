@@ -1,6 +1,5 @@
 package com.hyper.podsrx.hook;
 
-import android.app.PendingIntent;
 import android.bluetooth.BluetoothDevice;
 import android.content.ContentProvider;
 import android.content.Context;
@@ -45,13 +44,13 @@ final class NativeControlHost {
         // AirCore's AACP reports and the headset card's state record have independent sources.
         // The hub can report valid identity and batteries while the ROM's card record is empty.
         module.hook(identity).intercept(chain ->
-            host.matches((String) chain.getArg(0)) ? true : chain.proceed());
+            host.matchesBattery((String) chain.getArg(0)) ? true : chain.proceed());
         module.hook(stateRead).intercept(chain ->
-            host.matches((String) chain.getArg(0)) ? host.state() : chain.proceed());
+            host.matchesBattery((String) chain.getArg(0)) ? host.state() : chain.proceed());
         module.hook(providerCall).intercept(chain -> {
             if ("getAirpodsState".equals(chain.getArg(0))) {
                 Object original = chain.proceed();
-                if (!(original instanceof Bundle result) || !host.matches((String) chain.getArg(1))) return original;
+                if (!(original instanceof Bundle result) || !host.matchesBattery((String) chain.getArg(1))) return original;
                 String[] values = host.state();
                 result.putString("modelName", TEMPLATE);
                 result.putString("connectState", "2");
@@ -69,7 +68,29 @@ final class NativeControlHost {
             BluetoothDevice device;
             try { device = request.getParcelable(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class); }
             catch (RuntimeException malformed) { return chain.proceed(); }
-            if (device == null || !host.matches(device.getAddress())) return chain.proceed();
+            if (device == null) return chain.proceed();
+            if (!host.matches(device.getAddress())) {
+                if (host.isSmartRoutingStandby(device.getAddress())) {
+                    Object authorized = chain.proceed(new Object[] {"airpodsRepository", "get_state", new Bundle(request)});
+                    if (!(authorized instanceof Bundle)) return authorized;
+                    Bundle answer = host.standbyRepository(action, request, device.getAddress());
+                    if (answer != null) return answer;
+                }
+                if ("send_command".equals(action) && host.disconnectedTarget(device.getAddress())) {
+                    HubHost hub = HubHost.current();
+                    if (hub != null && "air_anc".equals(key)) {
+                        int val;
+                        try { val = Integer.parseInt(request.getString("extra_value", ""), 16); }
+                        catch (NumberFormatException ignored) { val = 0; }
+                        if (val >= 1 && val <= 4) hub.requestAncFromHost(device.getAddress(), val);
+                        else hub.requestWakeFromHost(false);
+                    }
+                    Bundle rejected = new Bundle(request);
+                    rejected.putInt("extra_command_state", 0);
+                    return rejected;
+                }
+                return chain.proceed();
+            }
             if (host.usesNative(device.getAddress()) && !"hyperpods_spatial".equals(key)) {
                 // The extra MiLink button uses HyperPods' command encoding on the shared socket.
                 boolean adaptive = "send_command".equals(action) && "air_anc".equals(key)
@@ -101,6 +122,14 @@ final class NativeControlHost {
         preferences.registerOnSharedPreferenceChangeListener(listener);
     }
 
+    private boolean matchesBattery(String address) {
+        if (!ReloadLifecycle.isActive()) return false;
+        if (matches(address)) return true;
+        return NativeControlWire.isBatteryTarget(address, preferences.getString("address", ""),
+            preferences.getBoolean("enabled", false), preferences.getInt("native_left", -1),
+            preferences.getInt("native_right", -1), preferences.getInt("native_box", -1));
+    }
+
     private boolean matches(String address) {
         if (!ReloadLifecycle.isActive()) return false;
         boolean matches = NativeControlWire.isPresentationTarget(address, preferences.getString("address", ""),
@@ -119,6 +148,64 @@ final class NativeControlHost {
             DiagnosticLog.i("HyperPods-X", "Native fusion target: " + state);
         }
         return matches;
+    }
+
+    private boolean disconnectedTarget(String address) {
+        return ReloadLifecycle.isActive() && NativeControlWire.isDisconnectedPresentationTarget(address,
+            preferences.getString("address", ""), preferences.getString("panel_model", ""),
+            preferences.getBoolean("enabled", false), preferences.getBoolean("native_connected", false),
+            preferences.getBoolean("panel_audio_route", false), preferences.getLong("panel_readback_until", 0),
+            preferences.getLong("panel_heartbeat", -1), SystemClock.elapsedRealtime());
+    }
+
+    private boolean isSmartRoutingStandby(String address) {
+        HubReader reader = HubHost.current() == null ? null : HubHost.current().reader;
+        boolean awake = reader != null && reader.getBoolean("smart_routing_awake", false);
+        return ReloadLifecycle.isActive() && NativeControlWire.isSmartRoutingStandbyTarget(address,
+            preferences.getString("address", ""), preferences.getBoolean("enabled", false),
+            preferences.getBoolean("native_connected", false), awake);
+    }
+
+    private Bundle standbyRepository(String action, Bundle request, String address) {
+        String key = request.getString("extra_key", "");
+        Bundle result = new Bundle(request);
+        if ("check_feature_support".equals(action)) {
+            result.putBoolean("extra_feature_support", "NoiseControl".equals(key));
+            return result;
+        }
+        if ("get_state".equals(action)) {
+            if ("type".equals(key)) {
+                result.putString("extra_value", TEMPLATE);
+                return result;
+            }
+            if ("air_anc".equals(key)) {
+                int cached = preferences.getInt("panel_anc", 0);
+                result.putString("extra_value", cached >= 1 && cached <= 4
+                    ? String.format(Locale.ROOT, "%02X", cached) : "02");
+                return result;
+            }
+            String value = read(key);
+            if (value != null) {
+                result.putString("extra_value", value);
+                return result;
+            }
+            return null;
+        }
+        if ("send_command".equals(action) && "air_anc".equals(key)) {
+            int value;
+            try { value = Integer.parseInt(request.getString("extra_value", ""), 16); }
+            catch (NumberFormatException ignored) { value = 0; }
+            HubHost hub = HubHost.current();
+            boolean accepted = hub != null && hub.requestAncFromHost(address, value);
+            result.putInt("extra_command_state", accepted ? 1 : 0);
+            return result;
+        }
+        if ("set_state".equals(action)) return result;
+        if ("send_command".equals(action)) {
+            result.putInt("extra_command_state", 0);
+            return result;
+        }
+        return null;
     }
 
     private boolean usesNative(String address) {
@@ -158,8 +245,16 @@ final class NativeControlHost {
             int value;
             try { value = Integer.parseInt(request.getString("extra_value", ""), 16); }
             catch (NumberFormatException error) { value = 0; }
-            boolean accepted = value >= 1 && value <= 4 && preferences.getBoolean("panel_anc_available", false) &&
-                !preferences.getBoolean("panel_anc_pending", false) && send("anc", value);
+            boolean accepted = false;
+            if (value >= 1 && value <= 4) {
+                if (preferences.getBoolean("panel_anc_available", false) &&
+                    !preferences.getBoolean("panel_anc_pending", false) && send("anc", value)) {
+                    accepted = true;
+                } else if (preferences.getBoolean("smart_routing_awake", false)) {
+                    HubHost hub = HubHost.current();
+                    accepted = hub != null && hub.requestAncFromHost(address, value);
+                }
+            }
             result.putInt("extra_command_state", accepted ? 1 : 0);
             return result;
         }
@@ -208,20 +303,14 @@ final class NativeControlHost {
 
     private boolean send(String command, int value) {
         HubHost hub = HubHost.current();
-        // The app hands this over when it joins the hub; it outlives the app's process.
-        PendingIntent callback = hub == null ? null : hub.controlTarget();
         String registeredAddress = preferences.getString("address", "");
-        if (callback == null || !matches(registeredAddress) || !preferences.getBoolean("native_connected", false) ||
+        if (hub == null || !matches(registeredAddress) || !preferences.getBoolean("native_connected", false) ||
             preferences.getLong("panel_readback_until", 0) != 0) return false;
-        try {
-            callback.send(context, 0, new Intent().putExtra("address", registeredAddress)
-                .putExtra("created", SystemClock.elapsedRealtime()).putExtra("command", command).putExtra("value", value));
-            DiagnosticLog.i("HyperPods-X", "Forwarded native panel " + command + " request: " + value);
-            return true;
-        } catch (PendingIntent.CanceledException error) {
-            scheduleNotify();
-            return false;
+        boolean accepted = hub.handleNativeControlCommand(registeredAddress, command, value);
+        if (accepted) {
+            DiagnosticLog.i("HyperPods-X", "Handled native panel " + command + " request in host: " + value);
         }
+        return accepted;
     }
 
     private void scheduleNotify() {

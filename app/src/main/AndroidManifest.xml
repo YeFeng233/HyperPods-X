@@ -13,10 +13,6 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <queries>
         <package android:name="com.android.settings" />
         <package android:name="com.android.bluetooth" />
@@ -31,14 +27,9 @@
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity>
         <activity android:name=".DeviceSettingsActivity" android:exported="true" />
-        <service android:name=".device.PodsService" android:foregroundServiceType="connectedDevice" android:exported="false" />
         <provider android:name=".device.DeviceBridgeProvider"
             android:authorities="${applicationId}.bridge"
             android:exported="true"
             android:permission="android.permission.BLUETOOTH_CONNECT" />
-        <receiver android:name=".device.NativeControlReceiver" android:exported="false" />
-        <receiver android:name=".device.BootReceiver" android:exported="false">
-            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
-        </receiver>
     </application>
 </manifest>

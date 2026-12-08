@@ -6,7 +6,6 @@ import android.bluetooth.BluetoothSocket;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
-import android.os.IBinder;
 import com.hyper.podsrx.protocol.Aacp;
 import com.hyper.podsrx.protocol.AacpReports;
 import com.hyper.podsrx.protocol.MotionCodec;
@@ -21,16 +20,26 @@ import java.util.List;
 final class NativeAacpHost {
     private static final String TAG = "HyperPods-X";
     private static final List<byte[]> MOTION_SETUP = MotionCodec.INSTANCE.rtBuddySetup();
+    interface HostListener {
+        void onConnected(long session, String address);
+        void onPacket(long session, String address, byte[] packet);
+        void onDisconnected(long session, String address);
+    }
+
     private final Context context;
+    private final SharedPreferences preferences;
     private final Method port;
+    private final Method isConnected;
     private final Method supportsL2cap;
     private Method disconnectDevice;
     private Method connectDevice;
     private String address;
-    private IBinder subscriber;
+    private HostListener hostListener;
     private Link link;
     private long sequence;
     private volatile boolean closed;
+    private volatile boolean allowInternalDisconnect;
+    private volatile boolean standbyAllowed = true;
 
     private static final class Link {
         final BluetoothSocket socket;
@@ -48,18 +57,24 @@ final class NativeAacpHost {
         }
     }
 
-    private NativeAacpHost(Context context, String address) throws ReflectiveOperationException {
+    private NativeAacpHost(Context context, String address, SharedPreferences preferences) throws ReflectiveOperationException {
         this.context = context;
+        this.preferences = preferences;
         this.address = address;
         port = BluetoothSocket.class.getDeclaredMethod("getPort");
         port.setAccessible(true);
+        Method connected = null;
+        try {
+            connected = BluetoothDevice.class.getMethod("isConnected");
+        } catch (NoSuchMethodException ignored) {}
+        isConnected = connected;
         Class<?> storage = Class.forName("com.xiaomi.bluetooth.modules.airlibrary.db.AirLocalStorage",
             false, context.getClassLoader());
         supportsL2cap = storage.getDeclaredMethod("isFeatureSupport", Context.class, BluetoothDevice.class, String.class);
     }
 
-    static NativeAacpHost install(HyperPodsModule module, Context context, String address) throws ReflectiveOperationException {
-        NativeAacpHost host = new NativeAacpHost(context, address);
+    static NativeAacpHost install(HyperPodsModule module, Context context, String address, SharedPreferences preferences) throws ReflectiveOperationException {
+        NativeAacpHost host = new NativeAacpHost(context, address, preferences);
         try {
             host.installAirCoreReader(module, context.getClassLoader());
             Compatibility.installed("Native AACP readback");
@@ -74,16 +89,23 @@ final class NativeAacpHost {
             });
         }
         module.hook(BluetoothSocket.class.getMethod("close")).intercept(chain -> {
+            BluetoothSocket socket = (BluetoothSocket) chain.getThisObject();
+            if (host.shouldKeepStandbySocket(socket)) {
+                DiagnosticLog.i(TAG, "Blocked BluetoothSocket.close() for Smart Routing standby");
+                return null;
+            }
             try {
                 return chain.proceed();
             } finally {
-                host.forget((BluetoothSocket) chain.getThisObject());
+                host.forget(socket);
             }
         });
         return host;
     }
 
     private void installAirCoreReader(HyperPodsModule module, ClassLoader loader) throws ReflectiveOperationException {
+        Class<?> airCore = Class.forName("a2.a", false, loader);
+        Method onDeviceDisconnected = airCore.getDeclaredMethod("k", BluetoothDevice.class);
         Class<?> transport = Class.forName("a2.b", false, loader);
         disconnectDevice = transport.getDeclaredMethod("c", BluetoothDevice.class);
         connectDevice = transport.getDeclaredMethod("b", BluetoothDevice.class, int.class);
@@ -91,6 +113,22 @@ final class NativeAacpHost {
         Class<?> info = Class.forName("c2.e", false, loader);
         Method socketFor = info.getDeclaredMethod("h");
         Method received = info.getDeclaredMethod("r", BluetoothDevice.class, byte[].class);
+        module.hook(onDeviceDisconnected).intercept(chain -> {
+            BluetoothDevice device = (BluetoothDevice) chain.getArg(0);
+            if (shouldKeepStandbyL2cap(device)) {
+                DiagnosticLog.i(TAG, "Kept AirCore AACP session alive for Smart Routing standby");
+                return null;
+            }
+            return chain.proceed();
+        });
+        module.hook(disconnectDevice).intercept(chain -> {
+            BluetoothDevice device = (BluetoothDevice) chain.getArg(0);
+            if (shouldKeepStandbyL2cap(device)) {
+                DiagnosticLog.i(TAG, "Kept native AACP L2CAP open for Smart Routing standby");
+                return null;
+            }
+            return chain.proceed();
+        });
         module.hook(dispatch).intercept(chain -> {
             synchronized (this) {
                 BluetoothDevice device = (BluetoothDevice) chain.getArg(0);
@@ -117,27 +155,68 @@ final class NativeAacpHost {
         address = target;
     }
 
-    synchronized void subscribe(IBinder callback) {
-        subscriber = callback;
-        if (callback == null || link == null) return;
-        send(true, null);
-        for (byte[] report : link.reports.snapshot()) send(true, report);
+    synchronized void setHostListener(HostListener listener) {
+        this.hostListener = listener;
+        if (listener == null || link == null) return;
+        listener.onConnected(link.id, address);
+        for (byte[] report : link.reports.snapshot()) listener.onPacket(link.id, address, report);
     }
 
     int route(String target) throws ReflectiveOperationException {
+        return route(target, false);
+    }
+
+    int route(String target, boolean allowOnDemand) throws ReflectiveOperationException {
         if (!canConsiderDirect(target)) return HubWire.AACP_WAIT;
         BluetoothManager manager = context.getSystemService(BluetoothManager.class);
         if (manager == null || manager.getAdapter() == null) return HubWire.AACP_WAIT;
         BluetoothDevice device = manager.getAdapter().getRemoteDevice(target);
         if (device.getBondState() != BluetoothDevice.BOND_BONDED) return HubWire.AACP_WAIT;
+        if (allowOnDemand) return HubWire.AACP_DIRECT;
         // Retain the ROM's original model and cloud configuration decision.
         boolean supported = (boolean) supportsL2cap.invoke(null, context, device, "ConnectL2cap");
         return !supported && canConsiderDirect(target) ? HubWire.AACP_DIRECT : HubWire.AACP_WAIT;
     }
 
+    synchronized boolean retireStandby() {
+        standbyAllowed = false;
+        if (closed || link == null || !link.socket.isConnected()) return true;
+        Link expected = link;
+        if (expected.owner == null || disconnectDevice == null) {
+            try {
+                allowInternalDisconnect = true;
+                expected.socket.close();
+                DiagnosticLog.i(TAG, "Closed native AACP standby socket directly");
+                return true;
+            } catch (IOException | RuntimeException error) {
+                DiagnosticLog.w(TAG, "Direct native AACP standby close failed", error);
+                return false;
+            } finally {
+                allowInternalDisconnect = false;
+                forgetLink();
+            }
+        }
+        BluetoothDevice device = expected.socket.getRemoteDevice();
+        return expected.owner.post(() -> {
+            synchronized (this) {
+                if (closed || link != expected) return;
+            }
+            try {
+                allowInternalDisconnect = true;
+                disconnectDevice.invoke(expected.owner, device);
+                DiagnosticLog.i(TAG, "Gracefully retired native AACP standby L2CAP");
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                DiagnosticLog.w(TAG, "Retire native AACP standby failed", error);
+            } finally {
+                allowInternalDisconnect = false;
+            }
+        });
+    }
+
     private synchronized boolean canConsiderDirect(String target) {
         if (link != null && !link.socket.isConnected()) forgetLink();
-        return !closed && !target.isEmpty() && address.equalsIgnoreCase(target) && subscriber != null && link == null;
+        return !closed && !target.isEmpty() && address.equalsIgnoreCase(target)
+            && hostListener != null && link == null;
     }
 
     synchronized boolean hasSocket(String target) {
@@ -160,15 +239,14 @@ final class NativeAacpHost {
         return true;
     }
 
-    boolean write(HubBundles.AacpPacket request) throws IOException {
-        byte[] packet = request.packet();
+    boolean writePacket(String target, long expectedSession, byte[] packet) throws IOException {
         if (packet == null || packet.length > HubWire.MAX_AACP_PACKET ||
             (!Aacp.INSTANCE.hasDataHeader(packet) && MOTION_SETUP.stream().noneMatch(setup -> Arrays.equals(setup, packet)))) {
             return false;
         }
         BluetoothSocket socket;
         synchronized (this) {
-            if (subscriber == null || !hasSocket(request.address()) || link.id != request.session()) return false;
+            if (!hasSocket(target) || link.id != expectedSession) return false;
             socket = link.socket;
         }
         OutputStream output = socket.getOutputStream();
@@ -179,14 +257,13 @@ final class NativeAacpHost {
         return true;
     }
 
-    synchronized boolean restart(HubBundles.AacpPacket request) {
-        if (subscriber == null || !hasSocket(request.address()) || link.id != request.session() || link.owner == null) return false;
+    synchronized boolean restartSession(String target, long expectedSession) {
+        if (!hasSocket(target) || link.id != expectedSession || link.owner == null) return false;
         Link expected = link;
-        IBinder client = subscriber;
         if (expected.restartQueued) return true;
         expected.restartQueued = expected.owner.post(() -> {
             synchronized (this) {
-                if (closed || link != expected || subscriber != client || !expected.socket.isConnected()) {
+                if (closed || link != expected || !expected.socket.isConnected()) {
                     expected.restartQueued = false;
                     return;
                 }
@@ -194,7 +271,12 @@ final class NativeAacpHost {
             BluetoothDevice device = expected.socket.getRemoteDevice();
             try {
                 // Execute both operations on AirCore's transport looper and keep A2DP/HFP on their existing links.
-                disconnectDevice.invoke(expected.owner, device);
+                allowInternalDisconnect = true;
+                try {
+                    disconnectDevice.invoke(expected.owner, device);
+                } finally {
+                    allowInternalDisconnect = false;
+                }
                 connectDevice.invoke(expected.owner, device, Aacp.PSM);
             } catch (ReflectiveOperationException | RuntimeException error) {
                 DiagnosticLog.w(TAG, "AirCore AACP readback failed", error);
@@ -205,6 +287,28 @@ final class NativeAacpHost {
         return expected.restartQueued;
     }
 
+    private synchronized boolean shouldKeepStandbySocket(BluetoothSocket socket) {
+        if (socket == null || link == null || link.socket != socket) return false;
+        return shouldKeepStandbyL2cap(socket.getRemoteDevice());
+    }
+
+    private synchronized boolean shouldKeepStandbyL2cap(BluetoothDevice device) {
+        if (closed || !ReloadLifecycle.isActive() || allowInternalDisconnect || !standbyAllowed || device == null) return false;
+        if (preferences == null
+            || !preferences.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false)
+            || !preferences.getBoolean("smart_routing", false)) {
+            return false;
+        }
+        if (address.isEmpty() || !address.equalsIgnoreCase(device.getAddress())) return false;
+        if (link == null || !link.socket.isConnected()) return false;
+        if (isConnected == null) return false;
+        try {
+            return Boolean.TRUE.equals(isConnected.invoke(device));
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            return false;
+        }
+    }
+
     private synchronized void observe(BluetoothSocket socket, boolean connecting) {
         if (link != null && link.socket == socket) return;
         if (closed || !ReloadLifecycle.isActive() || address.isEmpty() || (!connecting && !socket.isConnected())) return;
@@ -212,6 +316,7 @@ final class NativeAacpHost {
             if (socket.getConnectionType() != BluetoothSocket.TYPE_L2CAP || socket.getRemoteDevice() == null
                 || !address.equalsIgnoreCase(socket.getRemoteDevice().getAddress()) || (int) port.invoke(socket) != Aacp.PSM) return;
             forgetLink();
+            standbyAllowed = true;
             link = new Link(socket, ++sequence);
             send(true, null);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
@@ -251,19 +356,18 @@ final class NativeAacpHost {
     }
 
     private void send(boolean connected, byte[] packet) {
-        if (subscriber == null) return;
-        try {
-            HubHost.send(subscriber, HubWire.ON_AACP,
-                new HubBundles.AacpPacket(link.id, address, connected, packet).toBundle());
-        } catch (RuntimeException | LinkageError error) {
-            DiagnosticLog.w(TAG, "Native AACP relay unavailable", error);
+        HostListener host = hostListener;
+        if (host != null && link != null) {
+            if (!connected) host.onDisconnected(link.id, address);
+            else if (packet == null) host.onConnected(link.id, address);
+            else host.onPacket(link.id, address, packet);
         }
     }
 
     synchronized void close() {
         closed = true;
         forgetLink();
-        subscriber = null;
+        hostListener = null;
     }
 
     private static final class AacpInputStream extends InputStream {

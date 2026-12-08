@@ -15,11 +15,14 @@ internal data class ListeningPresentation(
 )
 
 internal fun listeningPresentation(state: PodsState, strings: Strings): ListeningPresentation {
+    val canWake = state.canWakeControl
     val mode = state.controls[0x0d]?.firstOrNull()?.takeIf { it in 1..4 }
+        ?: if (canWake && !state.connected) state.cachedControls[0x0d]?.firstOrNull()?.takeIf { it in 1..4 } else null
     val pending = 0x0d in state.pending || 0x2e in state.pending
+    val modeEnabled = !pending && ((state.connected && mode != null) || (!state.connected && canWake))
     return ListeningPresentation(
         mode = mode,
-        modeEnabled = state.connected && mode != null && !pending,
+        modeEnabled = modeEnabled,
         showAdaptive = mode == 4,
         strength = Controls.adaptiveStrength(state.controls),
         strengthEnabled = Controls.canAdjustAdaptive(state.connected, state.controls, state.pending),
@@ -27,6 +30,7 @@ internal fun listeningPresentation(state: PodsState, strings: Strings): Listenin
         notice = when {
             0x0d in state.pending -> strings(R.string.waiting_confirmation)
             0x2e in state.pending -> strings(R.string.sending_noise_strength)
+            !state.connected && canWake -> ""
             !state.connected -> strings(R.string.connect_to_change_listening)
             mode == null -> strings(R.string.waiting_listening_modes)
             mode == 4 && Controls.adaptiveStrength(state.controls) == null -> strings(R.string.adaptive_strength_not_reported)

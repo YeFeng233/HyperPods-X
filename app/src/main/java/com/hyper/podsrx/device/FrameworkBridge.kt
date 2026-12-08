@@ -1,6 +1,7 @@
 package com.hyper.podsrx.device
 
 import com.hyper.podsrx.R
+import com.hyper.podsrx.hook.BluetoothAudioWire
 import com.hyper.podsrx.i18n.text
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
@@ -31,14 +32,25 @@ object FrameworkBridge {
      */
     fun publish() {
         val s = DeviceRepository.state.value
+        val conversationOff = runCatching {
+            DeviceRepository.app.getSharedPreferences("app", android.content.Context.MODE_PRIVATE)
+                .getBoolean("conversation_off_requested", false)
+        }.getOrDefault(false)
         runCatching {
             service?.getRemotePreferences("device_state")?.edit()
                 ?.putString("address", s.address)
                 ?.putString("name", s.displayName)
+                ?.putString("model", s.model)
+                ?.putString("firmware", s.firmware)
                 ?.putBoolean("popup_enabled", s.popupEnabled)
                 ?.putBoolean("native_popup", s.nativePopup)
                 ?.putBoolean("battery_alerts", s.batteryAlerts)
+                ?.putBoolean("status_bar_battery", s.statusBarBattery)
                 ?.putBoolean("auto_connect", s.autoConnect)
+                ?.putBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, s.vendorSpoof)
+                ?.putBoolean("smart_routing", s.smartRouting)
+                ?.putBoolean("ear_automation", s.earAutomation)
+                ?.putBoolean("conversation_off_requested", conversationOff)
                 ?.putBoolean("app_foreground", DeviceRepository.pagesVisible.value > 0)
                 ?.putLong("app_foreground_at", System.currentTimeMillis())
                 // Known from an advertisement before the first session reports the model.

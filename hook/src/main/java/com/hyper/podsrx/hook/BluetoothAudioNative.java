@@ -15,6 +15,8 @@ final class BluetoothAudioNative {
     static native void setTarget(long address);
     static native void setEnabled(boolean enabled);
     static native void setPose(float x, float y, float z, long captured);
+    static native boolean vendorSpoofInstalled();
+    static native void setVendorSpoofEnabled(boolean enabled);
 
     static void resetPose() { setPose(0, 0, 0, 0); }
 }

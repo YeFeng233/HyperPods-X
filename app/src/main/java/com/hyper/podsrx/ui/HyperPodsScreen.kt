@@ -64,7 +64,6 @@ internal fun MiuixSettingsScreen(
     externalSettings: Boolean,
     initialPage: String? = null,
     onConnect: () -> Unit,
-    onOverlay: () -> Unit,
     onSystemBluetooth: () -> Unit,
     onFinish: () -> Unit,
 ) {
@@ -85,7 +84,7 @@ internal fun MiuixSettingsScreen(
         controls = visibleControls,
         equalizer = state.equalizer ?: confirmedEqualizer,
         pending = state.pending + (visibleControls.keys - state.controls.keys) +
-            if (cachedEqualizer) setOf(PodsService.EQ_COMMAND) else emptySet(),
+            if (cachedEqualizer) setOf(DeviceRepository.EQ_COMMAND) else emptySet(),
     ) else state
     val currentDisplayState = rememberUpdatedState(displayState)
     val context = LocalContext.current
@@ -195,10 +194,10 @@ internal fun MiuixSettingsScreen(
                     )
                 }
                 LaunchedEffect(page) {
-                    if (page == SettingsPage.SPATIAL.route) PodsService.spatialRefresh()
+                    if (page == SettingsPage.SPATIAL.route) DeviceRepository.spatialRefresh()
                 }
                 DisposableEffect(page) {
-                    onDispose { if (page == SettingsPage.SPATIAL.route) PodsService.spatialCancelCalibration() }
+                    onDispose { if (page == SettingsPage.SPATIAL.route) DeviceRepository.spatialCancelCalibration() }
                 }
                 val overlay: @Composable () -> Unit = {
                     if (backStack.lastOrNull() == route) {
@@ -249,7 +248,7 @@ internal fun MiuixSettingsScreen(
                                 }
                             }
                         }
-                        else -> miuixSettingsPageContent(page, entryState, onConnect, onOverlay, onSystemBluetooth, navigate, strings)
+                        else -> miuixSettingsPageContent(page, entryState, onConnect, onSystemBluetooth, navigate, strings)
                     }
                     if (page in setOf("module", "connection", "diagnostics")) {
                         miuixFootnote("page.message", entryState.message)

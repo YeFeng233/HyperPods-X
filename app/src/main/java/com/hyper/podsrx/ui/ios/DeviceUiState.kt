@@ -22,29 +22,34 @@ internal fun listeningPresentation(
     strings: Strings,
     intent: ListeningIntentState? = null,
 ): ListeningPresentation {
+    val canWake = state.canWakeControl
+    val cachedMode = if (canWake) state.cachedControls[0x0d]?.firstOrNull()?.takeIf { it in 1..4 } else null
     val mode = intent?.mode?.value ?: state.controls[0x0d]?.firstOrNull()?.takeIf { it in 1..4 }
+        ?: cachedMode
         ?: if (intent?.strength != null) 4 else null
     val strength = intent?.strength?.value ?: state.adaptiveTarget?.takeIf {
         it in 0..100 && (intent == null || intent.strengthFailure == 0)
     }
         ?: Controls.adaptiveStrength(state.controls)
     val pending = 0x0d in state.pending || 0x2e in state.pending
-    val interactive = state.connected || pending || intent?.hasWork == true
+    val interactive = state.connected || canWake || pending || intent?.hasWork == true
     val modeFailed = intent == null && !pending && state.messageCode == R.string.setting_unconfirmed && state.messageControl == 0x0d
     val strengthFailed = intent == null && !pending && state.messageCode == R.string.setting_unconfirmed && state.messageControl == 0x2e
+    val offOpt = (state.controls[0x34] ?: if (canWake) state.cachedControls[0x34] else null)?.firstOrNull()
     val commonNotice = when {
         !interactive -> strings(R.string.connect_to_change_listening)
+        !state.connected && canWake -> ""
         mode == null -> strings(R.string.waiting_listening_modes)
         else -> ""
     }
     return ListeningPresentation(
         mode = mode,
-        modeEnabled = interactive && mode != null,
+        modeEnabled = interactive && (mode != null || canWake),
         showAdaptive = mode == 4,
         strength = strength,
         strengthEnabled = interactive && mode == 4 && strength != null,
         pending = pending,
-        hiddenModes = if (mode == 4 || state.controls[0x34]?.firstOrNull() == 2) setOf(1) else emptySet(),
+        hiddenModes = if (mode == 4 || offOpt == 2) setOf(1) else emptySet(),
         modeNotice = when {
             intent != null && intent.modeFailure != 0 -> strings(intent.modeFailure)
             commonNotice.isNotBlank() -> commonNotice
@@ -141,7 +146,7 @@ private fun finishListeningFlight(intent: ListeningIntentState, failed: Boolean)
 
 internal fun syncListeningIntent(intent: ListeningIntentState, state: PodsState): ListeningIntentState {
     val busy = 0x0d in state.pending || 0x2e in state.pending
-    if (!state.connected && !busy && intent.hasWork) return intent.copy(
+    if (!state.connected && !state.canWakeControl && !busy && intent.hasWork) return intent.copy(
         mode = null, strength = null, inFlight = null,
         modeFailure = if (intent.mode != null) R.string.earbuds_disconnected_retry else intent.modeFailure,
         strengthFailure = if (intent.mode == null && intent.strength != null) R.string.earbuds_disconnected_retry else intent.strengthFailure,
@@ -173,8 +178,22 @@ internal fun syncListeningIntent(intent: ListeningIntentState, state: PodsState)
 }
 
 internal fun nextListeningTarget(intent: ListeningIntentState, state: PodsState): ListeningTarget? {
-    if (intent.inFlight != null || !state.connected || 0x0d in state.pending) return null
-    val actualMode = state.controls[0x0d]?.firstOrNull()?.takeIf { it in 1..4 } ?: return null
+    if (0x0d in state.pending) return null
+    val canRequeueMode = intent.inFlight != null &&
+        intent.inFlight.target.control == 0x0d &&
+        !intent.inFlight.sawPending &&
+        intent.mode != null &&
+        intent.mode != intent.inFlight.target &&
+        state.canWakeControl &&
+        (!state.connected || 0x0d !in state.controls)
+    if (intent.inFlight != null && !canRequeueMode) return null
+    if (!state.connected) {
+        return if (state.canWakeControl) intent.mode else null
+    }
+    val actualMode = state.controls[0x0d]?.firstOrNull()?.takeIf { it in 1..4 }
+    if (actualMode == null) {
+        return if (state.canWakeControl) intent.mode else null
+    }
     intent.mode?.let { if (it.value != actualMode) return it.takeIf { 0x2e !in state.pending } }
     return intent.strength?.takeIf {
         Controls.canAdjustAdaptive(state.connected, state.controls, state.pending) &&
@@ -188,7 +207,12 @@ internal fun startListeningTarget(
     initialMessage: String = "",
 ): ListeningIntentState {
     val desired = if (target.control == 0x0d) intent.mode else intent.strength
-    return if (intent.inFlight == null && desired == target)
+    val canReplaceQueued = intent.inFlight != null &&
+        target.control == 0x0d &&
+        intent.inFlight.target.control == 0x0d &&
+        !intent.inFlight.sawPending &&
+        intent.inFlight.target != target
+    return if ((intent.inFlight == null || canReplaceQueued) && desired == target)
         intent.copy(inFlight = ListeningFlight(target, initialMessage = initialMessage)) else intent
 }
 

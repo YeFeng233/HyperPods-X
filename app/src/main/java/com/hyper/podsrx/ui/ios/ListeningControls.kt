@@ -13,7 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import com.hyper.podsrx.device.Controls
-import com.hyper.podsrx.device.PodsService
+import com.hyper.podsrx.device.DeviceRepository
 import com.hyper.podsrx.device.PodsState
 import com.hyper.podsrx.i18n.rememberStrings
 import io.github.neoruaa.glasmio.core.GlasmioTheme
@@ -32,7 +32,7 @@ private val LocalListeningIntentController = staticCompositionLocalOf<ListeningI
 @Composable
 internal fun ListeningIntentHost(state: PodsState, content: @Composable () -> Unit) {
     val controller = rememberListeningIntentController(state,
-        { PodsService.setControl(0x0d, it) }, { PodsService.setControl(0x2e, it) })
+        { DeviceRepository.setControl(0x0d, it) }, { DeviceRepository.setControl(0x2e, it) })
     CompositionLocalProvider(LocalListeningIntentController provides controller, content = content)
 }
 
@@ -70,8 +70,8 @@ private fun rememberListeningIntentController(
 @Composable
 internal fun ListeningControls(
     state: PodsState,
-    onModeChange: (Int) -> Unit = { PodsService.setControl(0x0d, it) },
-    onStrengthChange: (Int) -> Unit = { PodsService.setControl(0x2e, it) },
+    onModeChange: (Int) -> Unit = { DeviceRepository.setControl(0x0d, it) },
+    onStrengthChange: (Int) -> Unit = { DeviceRepository.setControl(0x2e, it) },
 ) {
     val strings = rememberStrings()
     val controller = LocalListeningIntentController.current
@@ -106,11 +106,11 @@ internal fun ListeningControls(
 @Composable
 internal fun AdaptiveStrengthControl(
     state: PodsState,
-    onStrengthChange: (Int) -> Unit = { PodsService.setControl(0x2e, it) },
+    onStrengthChange: (Int) -> Unit = { DeviceRepository.setControl(0x2e, it) },
 ) {
     val strings = rememberStrings()
     val controller = LocalListeningIntentController.current ?: rememberListeningIntentController(
-        state, { PodsService.setControl(0x0d, it) }, onStrengthChange,
+        state, { DeviceRepository.setControl(0x0d, it) }, onStrengthChange,
     )
     val ui = listeningPresentation(state, intent = controller.intent, strings = strings)
     GlasmioAdaptiveSlider(

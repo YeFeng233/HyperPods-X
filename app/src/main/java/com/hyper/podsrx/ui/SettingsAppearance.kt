@@ -16,7 +16,6 @@ fun HyperPodsScreen(
     externalSettings: Boolean,
     initialPage: String? = null,
     onConnect: () -> Unit,
-    onOverlay: () -> Unit,
     onSystemBluetooth: () -> Unit,
     onFinish: () -> Unit,
 ) {
@@ -31,11 +30,11 @@ fun HyperPodsScreen(
     }) {
         key(style.name) {
             if (style == UiStyle.IOS) {
-                IosSettingsScreen(externalSettings, entryPage, onConnect, onOverlay, onSystemBluetooth, onFinish)
+                IosSettingsScreen(externalSettings, entryPage, onConnect, onSystemBluetooth, onFinish)
             } else {
                 val theme = remember { ThemeController(ColorSchemeMode.System) }
                 MiuixTheme(controller = theme) {
-                    MiuixSettingsScreen(externalSettings, entryPage, onConnect, onOverlay, onSystemBluetooth, onFinish)
+                    MiuixSettingsScreen(externalSettings, entryPage, onConnect, onSystemBluetooth, onFinish)
                 }
             }
         }

@@ -102,7 +102,7 @@ public final class HyperPodsModule extends XposedModule {
         if (pkg.equals("com.android.systemui")) {
             if (!processName.equals(pkg)) return;
             try {
-                SystemUiHandleIconHook.install(this, loader);
+                SystemUiHandleIconHook.install(this, loader, getRemotePreferences("device_state"));
                 installed("SystemUI handle battery icon");
                 try { DeviceCenterIconHook.install(this, loader); installed("SystemUI Device Center icon"); }
                 catch (Throwable error) { installationFailure("SystemUI Device Center icon", error); }
@@ -133,6 +133,12 @@ public final class HyperPodsModule extends XposedModule {
             if (processName.equals(pkg+":ui")) {
                 try { NativeControlPanelAdapter.install(this,loader,preferences); installed("Native adaptive control row"); }
                 catch (Throwable error) { installationFailure("Native adaptive control row", error); }
+                try { NativeDeviceCenterAdapter.installUi(this, loader, preferences); installed("Native Device Center battery"); }
+                catch (Throwable error) { installationFailure("Native Device Center battery", error); }
+            }
+            if (processName.equals(pkg+":core")) {
+                try { NativeDeviceCenterAdapter.installCore(this, loader, preferences); installed("Native Device Center fallback"); }
+                catch (Throwable error) { installationFailure("Native Device Center fallback", error); }
             }
             try { NativeSpatialControlAdapter.install(this,loader,preferences); installed("Native spatial control"); }
             catch (Throwable error) { installationFailure("Native spatial control", error); }
@@ -257,7 +263,13 @@ public final class HyperPodsModule extends XposedModule {
     private void installAudioHost(ClassLoader loader) {
         try {
             BluetoothAudioNative.load();
+            SharedPreferences config = getRemotePreferences("device_state");
+            BluetoothAudioNative.setVendorSpoofEnabled(
+                config.getBoolean(BluetoothAudioWire.VENDOR_SPOOF_PREFERENCE, false));
             BluetoothAudioCodecTypes.installSoftwareFormat(this);
+            installXaplWorkaround(loader, config);
+            installAvrcpVolumeHook(loader);
+            installYieldIncomingGuard(loader);
             Class<?> a2dp = Class.forName("com.android.bluetooth.a2dp.A2dpService", false, loader);
             Method codec = a2dp.getDeclaredMethod("codecConfigUpdated",
                 BluetoothDevice.class, android.bluetooth.BluetoothCodecStatus.class, boolean.class);
@@ -272,6 +284,159 @@ public final class HyperPodsModule extends XposedModule {
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             installationFailure("Bluetooth audio", error);
         }
+    }
+
+    /**
+     * AirPods Pro 3 firmware 9A348+ sends AT+IPHONEACCEV without a trailing CR when the AG advertises
+     * battery-report support via "+XAPL=iPhone,2", causing AOSP's bta_ag_at parser to stall until
+     * the headset drops RFCOMM 10 s later. Rewrite the response to "+XAPL=iPhone,0" for the bound
+     * headset so battery stays on AACP while HFP stays alive.
+     */
+    private void installXaplWorkaround(ClassLoader loader, SharedPreferences config) {
+        try {
+            Class<?> hfpNative = Class.forName("com.android.bluetooth.hfp.HeadsetNativeInterface", false, loader);
+            int hooked = 0;
+            for (Method method : hfpNative.getDeclaredMethods()) {
+                if (!"atResponseString".equals(method.getName())) continue;
+                Class<?>[] params = method.getParameterTypes();
+                int stringIdx = -1;
+                int deviceIdx = -1;
+                for (int i = 0; i < params.length; i++) {
+                    if (params[i] == String.class) stringIdx = i;
+                    else if (params[i] == BluetoothDevice.class) deviceIdx = i;
+                }
+                if (stringIdx < 0) continue;
+                final int sIdx = stringIdx;
+                final int dIdx = deviceIdx;
+                final int argCount = params.length;
+                hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object raw = chain.getArg(sIdx);
+                    if (raw instanceof String response
+                            && response.startsWith("+XAPL=iPhone,")
+                            && !"+XAPL=iPhone,0".equals(response)) {
+                        String bound = config.getString("address", "");
+                        boolean matches = bound.isEmpty();
+                        if (!matches && dIdx >= 0) {
+                            Object dev = chain.getArg(dIdx);
+                            if (dev instanceof BluetoothDevice device) {
+                                matches = bound.equalsIgnoreCase(device.getAddress());
+                            }
+                        } else if (!matches) {
+                            matches = true;
+                        }
+                        if (matches) {
+                            Object[] next = new Object[argCount];
+                            for (int i = 0; i < argCount; i++) {
+                                next[i] = i == sIdx ? "+XAPL=iPhone,0" : chain.getArg(i);
+                            }
+                            moduleLog(Log.INFO, "HyperPods-Audio",
+                                "Rewrote HFP +XAPL response to disable IPHONEACCEV", null);
+                            return chain.proceed(next);
+                        }
+                    }
+                    return chain.proceed();
+                });
+                hooked++;
+            }
+            moduleLog(Log.INFO, "HyperPods-Audio",
+                "Installed HFP +XAPL workaround hooks=" + hooked, null);
+        } catch (Throwable error) {
+            moduleLog(Log.WARN, "HyperPods-Audio", "HFP +XAPL workaround unavailable", error);
+        }
+    }
+
+    private void installAvrcpVolumeHook(ClassLoader loader) {
+        try {
+            Class<?> avrcp = Class.forName("com.android.bluetooth.avrcp.AvrcpTargetService", false, loader);
+            Method connected = avrcp.getDeclaredMethod("deviceConnected", BluetoothDevice.class, boolean.class);
+            hook(connected).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object result = chain.proceed();
+                Object service = chain.getThisObject();
+                Object rawDevice = chain.getArg(0);
+                Object rawAbsolute = chain.getArg(1);
+                if (rawDevice instanceof BluetoothDevice device && Boolean.TRUE.equals(rawAbsolute)) {
+                    main.post(() -> {
+                        if (audioHost != null) audioHost.onAvrcpConnected(service, device);
+                    });
+                }
+                return result;
+            });
+            moduleLog(Log.INFO, "HyperPods-Audio", "Installed AVRCP absolute volume sync hook", null);
+        } catch (Throwable error) {
+            moduleLog(Log.WARN, "HyperPods-Audio", "AVRCP absolute volume sync hook unavailable", error);
+        }
+    }
+
+    private void installYieldIncomingGuard(ClassLoader loader) {
+        int a2dpHooks = 0;
+        int hfpHooks = 0;
+        try {
+            Class<?> a2dp = Class.forName("com.android.bluetooth.a2dp.A2dpService", false, loader);
+            a2dpHooks += hookAdmissionGuard(a2dp, "okToConnect");
+            a2dpHooks += hookConnectGuard(a2dp, "connect");
+        } catch (Throwable error) {
+            moduleLog(Log.WARN, "HyperPods-Audio", "A2DP profile guard unavailable", error);
+        }
+        try {
+            Class<?> hfp = Class.forName("com.android.bluetooth.hfp.HeadsetService", false, loader);
+            // Android 16 / HyperOS HeadsetService names the admission check okToAcceptConnection; keep okToConnect as fallback.
+            hfpHooks += hookAdmissionGuard(hfp, "okToAcceptConnection");
+            if (hfpHooks == 0) hfpHooks += hookAdmissionGuard(hfp, "okToConnect");
+            hfpHooks += hookConnectGuard(hfp, "connect");
+        } catch (Throwable error) {
+            moduleLog(Log.WARN, "HyperPods-Audio", "HFP profile guard unavailable", error);
+        }
+        int total = a2dpHooks + hfpHooks;
+        if (a2dpHooks > 0 && hfpHooks > 0) {
+            installed("Smart Routing profile guard (A2DP=" + a2dpHooks + ", HFP=" + hfpHooks + ")");
+        } else {
+            Compatibility.failed("Smart Routing profile guard",
+                new IllegalStateException("Missing guard hooks a2dp=" + a2dpHooks + " hfp=" + hfpHooks));
+        }
+        moduleLog(Log.INFO, "HyperPods-Audio",
+            "Installed Smart Routing profile guard hooks total=" + total + " a2dp=" + a2dpHooks + " hfp=" + hfpHooks, null);
+    }
+
+    private int hookAdmissionGuard(Class<?> serviceClass, String methodName) {
+        int hooked = 0;
+        for (Method method : serviceClass.getDeclaredMethods()) {
+            if (!methodName.equals(method.getName())) continue;
+            Class<?>[] params = method.getParameterTypes();
+            if (params.length < 2 || params[0] != BluetoothDevice.class || params[1] != boolean.class) continue;
+            hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object rawDevice = chain.getArg(0);
+                Object rawOutgoing = chain.getArg(1);
+                if (rawDevice instanceof BluetoothDevice device && audioHost != null) {
+                    boolean outgoing = Boolean.TRUE.equals(rawOutgoing);
+                    if (audioHost.shouldBlockIncomingAudioProfile(device, outgoing)) {
+                        return false;
+                    }
+                }
+                return chain.proceed();
+            });
+            hooked++;
+        }
+        return hooked;
+    }
+
+    private int hookConnectGuard(Class<?> serviceClass, String methodName) {
+        int hooked = 0;
+        for (Method method : serviceClass.getDeclaredMethods()) {
+            if (!methodName.equals(method.getName())) continue;
+            Class<?>[] params = method.getParameterTypes();
+            if (params.length != 1 || params[0] != BluetoothDevice.class) continue;
+            hook(method).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object rawDevice = chain.getArg(0);
+                if (rawDevice instanceof BluetoothDevice device && audioHost != null) {
+                    if (audioHost.shouldBlockExplicitProfileConnect(device)) {
+                        return false;
+                    }
+                }
+                return chain.proceed();
+            });
+            hooked++;
+        }
+        return hooked;
     }
 
     private void startAudioHost() {
@@ -290,6 +455,8 @@ public final class HyperPodsModule extends XposedModule {
             audioHost = SpatialHost.install(app, getRemotePreferences("device_state"));
             DiagnosticLog.install(app);
             installed("Bluetooth audio");
+            if (BluetoothAudioNative.vendorSpoofInstalled()) installed("VendorID spoof");
+            else Compatibility.failed("VendorID spoof", new IllegalStateException("Hook unavailable"));
         } catch (ReflectiveOperationException | PackageManager.NameNotFoundException | RuntimeException | LinkageError error) {
             installationFailure("Bluetooth audio", error);
         }

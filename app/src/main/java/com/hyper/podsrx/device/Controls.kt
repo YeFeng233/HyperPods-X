@@ -35,15 +35,8 @@ object Controls {
         ControlCommands.shouldSendAdaptive(value, reported, target)
 
     fun valuesForWrite(id: Int, value: Int, current: List<Int>): List<Int> =
-        // LibrePods sends AUTO_ANC_STRENGTH as one byte; the packet encoder zero-pads it.
-        if (id == 0x2e) listOf(value) else listOf(value) + current.drop(1).take(3)
+        ControlCommands.valuesForWrite(id, value, current)
 
-    fun allowed(id:Int,values:List<Int>):Boolean {
-        val spec=all.find{it.id==id} ?: return false
-        return spec.writable && values.size in 1..4 && values.all{it in 0..255} && when {
-            spec.toggle -> values[0] in 1..2
-            spec.range != null -> values[0] in spec.range
-            else -> spec.choices.any{it.value==values[0]}
-        }
-    }
+    fun allowed(id:Int,values:List<Int>):Boolean =
+        ControlCommands.allowed(id, values)
 }

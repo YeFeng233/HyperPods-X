@@ -69,4 +69,8 @@
     <string name="hook_left">左</string>
     <string name="hook_right">右</string>
     <string name="hook_case">盒</string>
+    <string name="hook_smart_routing_channel">"AirPods 无缝切换"</string>
+    <string name="hook_smart_routing_moved_to">"已移至 %1$s"</string>
+    <string name="hook_smart_routing_moved_other">"已移至其他设备"</string>
+    <string name="hook_smart_routing_reverse">"切回此设备"</string>
 </resources>

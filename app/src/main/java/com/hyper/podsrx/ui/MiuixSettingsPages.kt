@@ -25,7 +25,7 @@ import top.yukonga.miuix.kmp.preference.RadioButtonPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal fun LazyListScope.miuixSettingsPageContent(
-    page: String, state: PodsState, onConnect: () -> Unit, onOverlay: () -> Unit,
+    page: String, state: PodsState, onConnect: () -> Unit,
     onSystemBluetooth: () -> Unit, navigate: (String) -> Unit, strings: Strings,
 ) {
     when {
@@ -37,7 +37,7 @@ internal fun LazyListScope.miuixSettingsPageContent(
         page == "spatial" -> spatialSettings(state, strings)
         page == "equalizer" -> equalizerSettings(state)
         page == "battery" -> batterySettings(state)
-        page == "module" -> moduleSettings(state, onOverlay, onSystemBluetooth, navigate, strings)
+        page == "module" -> moduleSettings(state, onSystemBluetooth, navigate, strings)
         page == "connection" -> connectionSettings(state, onConnect, onSystemBluetooth)
         page == "diagnostics" -> diagnosticsSettings(state, strings)
         page == "licenses" -> licenseSettings()
@@ -139,7 +139,7 @@ private fun ControlSetting(spec: ControlSpec, state: PodsState, navigate: (Strin
     when {
         spec.range != null -> {
             val pending = spec.id in state.pending
-            val submitted = if (pending) PodsService.pendingControlValue(spec.id) else null
+            val submitted = if (pending) DeviceRepository.pendingControlValue(spec.id) else null
             var draft by remember(state.address, spec.id, current, pending, submitted) {
                 mutableFloatStateOf((if (pending) submitted ?: current else current).toFloat())
             }
@@ -155,12 +155,12 @@ private fun ControlSetting(spec: ControlSpec, state: PodsState, navigate: (Strin
                     valueRange = spec.range.first.toFloat()..spec.range.last.toFloat(),
                     onValueChangeFinished = {
                         val target = draft.toInt().coerceIn(spec.range)
-                        if (enabled && target != current) PodsService.setControl(spec.id, target)
+                        if (enabled && target != current) DeviceRepository.setControl(spec.id, target)
                     })
             }
         }
         spec.toggle -> ToggleRow(SettingsCatalog.toggleTitle(spec, strings), "", current == 1, enabled) {
-            PodsService.setControl(spec.id, if (it) 1 else 2)
+            DeviceRepository.setControl(spec.id, if (it) 1 else 2)
         }
         else -> RowItem(strings(spec.titleRes), enabled = enabled,
             value = spec.choices.firstOrNull { it.value == current }?.let { strings(it.labelRes) } ?: "—") {
@@ -178,7 +178,7 @@ private fun LazyListScope.controlChoices(
     miuixGroupedItems(key, spec.choices, title = title, itemKey = { it.value }) { choice ->
         val strings = rememberStrings()
         ChoiceRow(labels[choice.value] ?: strings(choice.labelRes), current == choice.value, enabled) {
-            if (choice.value != current) PodsService.setControl(spec.id, choice.value)
+            if (choice.value != current) DeviceRepository.setControl(spec.id, choice.value)
         }
     }
 }
@@ -199,7 +199,7 @@ private fun LazyListScope.spatialSettings(state: PodsState, strings: Strings) {
     val ready = state.connected && spatial.route && spatial.bridge && !spatial.stopping && !spatial.modeChanging
     miuixGroupedItems("spatialModes", SpatialMode.entries, title = "空间音频") { option ->
         ChoiceRow(option.label(strings), presentation.selected == option, presentation.canSelect(option)) {
-            PodsService.spatialMode(option)
+            DeviceRepository.spatialMode(option)
         }
     }
     miuixFootnote("spatialHelp", "固定模式让声音环绕在你周围。头部追踪会在转头时保持声源的方向。")
@@ -215,10 +215,10 @@ private fun LazyListScope.spatialSettings(state: PodsState, strings: Strings) {
                     else -> "正视手机，开始后${direction}。"
                 })
             }
-            "start" -> RowItem(if (spatial.collecting) "完成本步" else "开始", enabled = !spatial.calibrationPreparing) { PodsService.spatialCalibrate() }
-            "cancel" -> RowItem("取消校准") { PodsService.spatialCancelCalibration() }
-            "calibrate" -> RowItem(if (spatial.calibrated) "重新校准" else "三轴校准", enabled = ready && !tracking) { PodsService.spatialBeginCalibration() }
-            "recenter" -> RowItem("正视手机并回中", enabled = spatial.nativeActive && !spatial.trackingStarting) { PodsService.spatialRecenter() }
+            "start" -> RowItem(if (spatial.collecting) "完成本步" else "开始", enabled = !spatial.calibrationPreparing) { DeviceRepository.spatialCalibrate() }
+            "cancel" -> RowItem("取消校准") { DeviceRepository.spatialCancelCalibration() }
+            "calibrate" -> RowItem(if (spatial.calibrated) "重新校准" else "三轴校准", enabled = ready && !tracking) { DeviceRepository.spatialBeginCalibration() }
+            "recenter" -> RowItem("正视手机并回中", enabled = spatial.nativeActive && !spatial.trackingStarting) { DeviceRepository.spatialRecenter() }
         }
     }
     if (!spatial.calibrated) miuixFootnote("calibrationHelp", "首次使用头部追踪前，请先完成三轴校准。")
@@ -227,12 +227,12 @@ private fun LazyListScope.spatialSettings(state: PodsState, strings: Strings) {
 
 private fun LazyListScope.equalizerSettings(state: PodsState) {
     val confirmed = state.equalizer?.takeIf { it.size >= 4 } ?: return
-    val busy = PodsService.EQ_COMMAND in state.pending
-    val enabled = SettingsCatalog.controlEnabled(state, PodsService.EQ_COMMAND)
+    val busy = DeviceRepository.EQ_COMMAND in state.pending
+    val enabled = SettingsCatalog.controlEnabled(state, DeviceRepository.EQ_COMMAND)
     val items = if (confirmed[0] == 2) listOf("enabled", "bass", "mid", "treble") else listOf("enabled")
     miuixGroupedItems("equalizer", items, title = "均衡器") { key ->
         if (key == "enabled") ToggleRow("自定均衡器", "", confirmed[0] == 2, enabled) {
-            PodsService.setEqualizer(listOf(if (it) 2 else 1) + confirmed.drop(1))
+            DeviceRepository.setEqualizer(listOf(if (it) 2 else 1) + confirmed.drop(1))
         } else {
             val index = listOf("bass", "mid", "treble").indexOf(key) + 1
             var draft by remember(confirmed, busy) { mutableFloatStateOf(confirmed[index].toFloat()) }
@@ -241,7 +241,7 @@ private fun LazyListScope.equalizerSettings(state: PodsState) {
                 Slider(draft, { draft = it }, enabled = enabled, valueRange = 0f..100f,
                     onValueChangeFinished = {
                         // Copy the latest confirmed bands so a single slider never rewrites its siblings.
-                        PodsService.setEqualizer(confirmed.toMutableList().also { it[index] = draft.toInt() })
+                        DeviceRepository.setEqualizer(confirmed.toMutableList().also { it[index] = draft.toInt() })
                     })
             }
         }
@@ -254,7 +254,7 @@ private fun LazyListScope.callChoices(state: PodsState, action: String) {
     miuixGroupedItems("callChoices", listOf(0, 1)) { index ->
         ChoiceRow(if (index == 0) "按一下" else "按两下", if (index == 0) onePress else !onePress,
             SettingsCatalog.controlEnabled(state, 0x24)) {
-            PodsService.setCallControl(if (action == "end") index == 0 else index == 1)
+            DeviceRepository.setCallControl(if (action == "end") index == 0 else index == 1)
         }
     }
 }
@@ -274,20 +274,19 @@ private fun LazyListScope.batterySettings(state: PodsState) {
 }
 
 private fun LazyListScope.moduleSettings(
-    state: PodsState, onOverlay: () -> Unit, onSystemBluetooth: () -> Unit, navigate: (String) -> Unit,
+    state: PodsState, onSystemBluetooth: () -> Unit, navigate: (String) -> Unit,
     strings: Strings,
 ) {
     SettingsCatalog.moduleSections.forEach { section ->
-        val visible = section.items.filter { it != "islandPreview" || state.nativePopup }
+        val visible = section.items
         val title = if (section.key == "appearance") strings(R.string.appearance) else section.title
         miuixGroupedItems(section.key, visible, title = title) { key ->
             val toggle = SettingsCatalog.popupToggles.firstOrNull { it.key == key }
             if (toggle != null) ToggleRow(toggle.title, "", toggle.checked(state)) { checked ->
                 when (toggle) {
                     SettingsToggle.OPEN_CASE_POPUP -> DeviceRepository.setPopup(checked)
-                    SettingsToggle.NATIVE_POPUP -> DeviceRepository.setNativePopup(checked)
-                    SettingsToggle.CONNECTION_POPUP -> DeviceRepository.setConnectionPopup(checked)
                     SettingsToggle.BATTERY_ALERTS -> DeviceRepository.setBatteryAlerts(checked)
+                    SettingsToggle.STATUS_BAR_BATTERY -> DeviceRepository.setStatusBarBattery(checked)
                     SettingsToggle.EAR_AUTOMATION -> DeviceRepository.setEarAutomation(checked)
                     SettingsToggle.AUTO_CONNECT -> DeviceRepository.setAutoConnect(checked)
                 }
@@ -306,8 +305,8 @@ private fun LazyListScope.moduleSettings(
                         items = AppLanguage.entries.map { strings(it.labelRes) }, selectedIndex = language.ordinal,
                         onSelectedIndexChange = { setAppLanguage(context, AppLanguage.entries[it]) })
                 }
-                "batteryPreview" -> RowItem(SettingsCatalog.moduleLabel(key)) { PodsService.previewPopup() }
-                "islandPreview" -> RowItem(SettingsCatalog.moduleLabel(key)) { PodsService.previewIsland() }
+                "batteryPreview" -> RowItem(SettingsCatalog.moduleLabel(key)) { DeviceRepository.previewPopup() }
+                "islandPreview" -> RowItem(SettingsCatalog.moduleLabel(key)) { DeviceRepository.previewIsland() }
                 "nativeScope" -> RowItem(SettingsCatalog.moduleLabel(key), strings(R.string.native_scope_description)) {
                     FrameworkBridge.requestNativeScope()
                 }
@@ -316,8 +315,9 @@ private fun LazyListScope.moduleSettings(
                     RowItem(if (restart.running) "正在重启作用域…" else SettingsCatalog.moduleLabel(key),
                         restart.message.resolve(strings), enabled = !restart.running, action = HostRestartCoordinator::restart)
                 }
-                "overlayPermission" -> RowItem(SettingsCatalog.moduleLabel(key), action = onOverlay)
                 "bluetoothSettings" -> RowItem(SettingsCatalog.moduleLabel(key), action = onSystemBluetooth)
+                "statusBarBattery" -> ToggleRow(strings(R.string.status_bar_battery), "",
+                    state.statusBarBattery, onChange = DeviceRepository::setStatusBarBattery)
                 "externalBridge" -> ToggleRow(strings(R.string.external_bridge), strings(R.string.external_bridge_description),
                     state.externalBridgeEnabled, onChange = DeviceRepository::setExternalBridgeEnabled)
                 "exportLogs" -> {
@@ -342,10 +342,36 @@ private fun LazyListScope.connectionSettings(state: PodsState, onConnect: () -> 
                 state.autoConnect, onChange = DeviceRepository::setAutoConnect)
             "bluetooth" -> RowItem("系统蓝牙", action = onSystemBluetooth)
             "connect" -> RowItem(if (state.running) "重新连接" else "连接耳机") {
-                if (state.running) PodsService.reconnect() else onConnect()
+                if (state.running) DeviceRepository.reconnect() else onConnect()
             }
         }
     }
+    val multipointKeys = buildList {
+        add("vendorSpoof")
+        add("smartRouting")
+        if (state.address.isNotBlank() && state.vendorSpoof && state.smartRouting) add("takeOver")
+    }
+    miuixGroupedItems("multipoint", multipointKeys, title = "多设备无缝切换") { key ->
+        when (key) {
+            "vendorSpoof" -> ToggleRow(
+                "Apple VendorID 伪装 (0x004C)",
+                "将本机蓝牙 SDP Vendor ID 伪装为 Apple Inc.，需开关蓝牙生效。",
+                state.vendorSpoof,
+                onChange = DeviceRepository::setVendorSpoof,
+            )
+            "smartRouting" -> ToggleRow(
+                "无缝切换 (Smart Routing)",
+                "与其他 Apple 设备协同让出或接管 AirPods 音频。",
+                state.smartRouting,
+                enabled = state.vendorSpoof,
+                onChange = DeviceRepository::setSmartRouting,
+            )
+            "takeOver" -> RowItem("切换音频到此设备") {
+                DeviceRepository.smartRoutingTakeOver(reverse = state.smartRoutingState.blockedByReverse)
+            }
+        }
+    }
+    miuixFootnote("multipointHelp", "开启 VendorID 伪装后需关闭并重新打开蓝牙生效。全局修改 Vendor ID 可能影响部分小米蓝牙配件的识别。")
     val candidates = if (state.address.isEmpty()) DeviceRepository.candidates() else emptyList()
     if (candidates.size > 1) miuixGroupedItems("candidates", candidates, title = "选择 AirPods", itemKey = { it.address }) { device ->
         val name = try { device.name } catch (_: SecurityException) { null }

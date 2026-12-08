@@ -6,7 +6,6 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioManager
 import com.hyper.podsrx.device.DeviceRepository
-import com.hyper.podsrx.device.PodsService
 import com.hyper.podsrx.i18n.stringResolver
 import org.json.JSONArray
 import org.json.JSONObject
@@ -30,16 +29,20 @@ class DeviceTestReceiver:BroadcastReceiver() {
                 resultCode=1
                 resultData=result.toString()
             }
-            "preview" -> PodsService.previewPopup()
-            "reconnect" -> PodsService.reconnect()
-            "control" -> PodsService.setControl(intent.getIntExtra("id",-1),intent.getIntExtra("value",-1))
+            "preview" -> DeviceRepository.previewPopup()
+            "smart_routing_island" -> DeviceRepository.previewSmartRoutingIsland(
+                peerName = intent.getStringExtra("peer"),
+                dismiss = intent.getBooleanExtra("dismiss", false),
+            )
+            "reconnect" -> DeviceRepository.reconnect()
+            "control" -> DeviceRepository.setControl(intent.getIntExtra("id",-1),intent.getIntExtra("value",-1))
             "eq" -> {
                 val original=DeviceRepository.state.value.equalizer?:return
                 val band=intent.getIntExtra("band",-1)
                 val value=intent.getIntExtra("value",-1)
-                if(band in 1..3&&value in 0..100)PodsService.setEqualizer(original.toMutableList().also{it[band]=value})
+                if(band in 1..3&&value in 0..100)DeviceRepository.setEqualizer(original.toMutableList().also{it[band]=value})
             }
-            "call" -> PodsService.setCallControl(intent.getBooleanExtra("flipped",false))
+            "call" -> DeviceRepository.setCallControl(intent.getBooleanExtra("flipped",false))
         }
     }
 }

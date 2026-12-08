@@ -24,7 +24,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.hyper.podsrx.R
-import com.hyper.podsrx.device.PodsService
+import com.hyper.podsrx.device.DeviceRepository
 import com.hyper.podsrx.device.PodsState
 import com.hyper.podsrx.i18n.rememberStrings
 import com.hyper.podsrx.ui.ios.ListeningIntentState
@@ -53,7 +53,7 @@ private val LocalMiuixListeningController = staticCompositionLocalOf<MiuixListen
 @Composable
 internal fun MiuixListeningIntentHost(state: PodsState, content: @Composable () -> Unit) {
     val controller = rememberMiuixListeningController(state,
-        { PodsService.setControl(0x0d, it) }, { PodsService.setControl(0x2e, it) })
+        { DeviceRepository.setControl(0x0d, it) }, { DeviceRepository.setControl(0x2e, it) })
     CompositionLocalProvider(LocalMiuixListeningController provides controller, content = content)
 }
 
@@ -91,8 +91,8 @@ private fun rememberMiuixListeningController(
 @Composable
 internal fun ListeningControls(
     state: PodsState,
-    onModeChange: (Int) -> Unit = { PodsService.setControl(0x0d, it) },
-    onStrengthChange: (Int) -> Unit = { PodsService.setControl(0x2e, it) },
+    onModeChange: (Int) -> Unit = { DeviceRepository.setControl(0x0d, it) },
+    onStrengthChange: (Int) -> Unit = { DeviceRepository.setControl(0x2e, it) },
 ) {
     val strings = rememberStrings()
     val controller = LocalMiuixListeningController.current
@@ -105,7 +105,8 @@ internal fun ListeningControls(
                 SettingsCatalog.listeningChoices.forEach { choice ->
                     val label = strings(choice.labelRes)
                     val selected = ui.mode == choice.value
-                    val enabled = ui.modeEnabled && (choice.value != 1 || state.controls[0x34]?.firstOrNull() != 2)
+                    val offOpt = (state.controls[0x34] ?: if (state.canWakeControl) state.cachedControls[0x34] else null)?.firstOrNull()
+                    val enabled = ui.modeEnabled && (choice.value != 1 || offOpt != 2)
                     val interaction = remember { MutableInteractionSource() }
                     Column(
                         modifier = Modifier.weight(1f)
@@ -163,7 +164,7 @@ private fun NativeListeningIcon(mode: Int, selected: Boolean, interaction: Mutab
 internal fun AdaptiveStrengthControl(state: PodsState, showNotice: Boolean = true, modifier: Modifier = Modifier) {
     val strings = rememberStrings()
     val controller = LocalMiuixListeningController.current ?: rememberMiuixListeningController(state,
-        { PodsService.setControl(0x0d, it) }, { PodsService.setControl(0x2e, it) })
+        { DeviceRepository.setControl(0x0d, it) }, { DeviceRepository.setControl(0x2e, it) })
     val ui = intentPresentation(state, strings, controller.intent)
     val notice = ui.modeNotice.ifBlank { ui.strengthNotice }
     Column(modifier.fillMaxWidth()) {

@@ -72,7 +72,6 @@ internal fun IosSettingsScreen(
     externalSettings: Boolean,
     initialPage: String? = null,
     onConnect: () -> Unit,
-    onOverlay: () -> Unit,
     onSystemBluetooth: () -> Unit,
     onFinish: () -> Unit,
 ) {
@@ -93,7 +92,7 @@ internal fun IosSettingsScreen(
         controls = visibleControls,
         equalizer = state.equalizer ?: confirmedEqualizer,
         pending = state.pending + (visibleControls.keys - state.controls.keys) +
-            if (cachedEqualizer) setOf(PodsService.EQ_COMMAND) else emptySet(),
+            if (cachedEqualizer) setOf(DeviceRepository.EQ_COMMAND) else emptySet(),
     ) else state
     val latestDisplayState = rememberUpdatedState(displayState)
     val context = LocalContext.current
@@ -234,8 +233,8 @@ internal fun IosSettingsScreen(
                                                     }
                                                     SideEffect { headerScrollStates[entryKey] = scrollState }
                                                     DisposableEffect(entryKey) {
-                                                        if (page == "spatial") PodsService.spatialRefresh()
-                                                        onDispose { if (page == "spatial") PodsService.spatialCancelCalibration() }
+                                                        if (page == "spatial") DeviceRepository.spatialRefresh()
+                                                        onDispose { if (page == "spatial") DeviceRepository.spatialCancelCalibration() }
                                                     }
                                                     val hostPadding = LocalSettingsBodyPadding.current
                                                     val bodyPadding = PaddingValues(
@@ -317,7 +316,7 @@ internal fun IosSettingsScreen(
                                                                             }
                                                                         }
                                                                     }
-                                                                } else IosSettingsPageContent(page, entryDisplayState, onConnect, onOverlay, onSystemBluetooth, navigate, strings)
+                                                                } else IosSettingsPageContent(page, entryDisplayState, onConnect, onSystemBluetooth, navigate, strings)
                                                                 if (page in setOf("module", "connection", "diagnostics") && entryDisplayState.message.isNotBlank()) {
                                                                     item("message") { SettingsFootnote(entryDisplayState.message) }
                                                                 }

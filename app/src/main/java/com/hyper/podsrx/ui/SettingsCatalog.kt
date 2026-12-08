@@ -45,17 +45,15 @@ internal enum class SettingsToggle(val key: String, val title: String) {
     EAR_AUTOMATION("earAutomation", "自动入耳检测"),
     AUTO_CONNECT("autoConnect", "自动连接到此设备"),
     OPEN_CASE_POPUP("popup", "开盖弹窗"),
-    NATIVE_POPUP("nativePopup", "系统原生弹窗"),
-    CONNECTION_POPUP("connectionPopup", "连接电量卡片"),
-    BATTERY_ALERTS("batteryAlerts", "电量提醒");
+    BATTERY_ALERTS("batteryAlerts", "电量提醒"),
+    STATUS_BAR_BATTERY("statusBarBattery", "状态栏电量图标");
 
     fun checked(state: PodsState): Boolean = when (this) {
         EAR_AUTOMATION -> state.earAutomation
         AUTO_CONNECT -> state.autoConnect
         OPEN_CASE_POPUP -> state.popupEnabled
-        NATIVE_POPUP -> state.nativePopup
-        CONNECTION_POPUP -> state.connectionPopup
         BATTERY_ALERTS -> state.batteryAlerts
+        STATUS_BAR_BATTERY -> state.statusBarBattery
     }
 }
 
@@ -152,20 +150,19 @@ internal object SettingsCatalog {
         if (it.value == 3) it.copy(labelRes = R.string.transparency_mode) else it
     }
     val adaptiveAnchors = listOf(0, 50, 100)
-    val popupToggles = listOf(SettingsToggle.OPEN_CASE_POPUP, SettingsToggle.NATIVE_POPUP,
-        SettingsToggle.CONNECTION_POPUP, SettingsToggle.BATTERY_ALERTS)
+    val popupToggles = listOf(SettingsToggle.OPEN_CASE_POPUP, SettingsToggle.BATTERY_ALERTS)
 
     val moduleSections = listOf(
         SettingsSectionSpec("appearance", "外观", listOf("style", "language")),
         SettingsSectionSpec("popups", "弹窗与提醒", popupToggles.map(SettingsToggle::key)),
         SettingsSectionSpec("previews", null, listOf("batteryPreview", "islandPreview")),
-        SettingsSectionSpec("systemIntegration", "系统集成", listOf("nativeScope", "restartHosts", "overlayPermission", "bluetoothSettings", "externalBridge")),
+        SettingsSectionSpec("systemIntegration", "系统集成", listOf("nativeScope", "restartHosts", "bluetoothSettings", "statusBarBattery", "externalBridge")),
         SettingsSectionSpec("moduleInformation", null, listOf("connection", "diagnostics", "exportLogs", "about")),
     )
     fun moduleSection(key: String): SettingsSectionSpec = moduleSections.first { it.key == key }
     private val moduleLabels = mapOf(
         "style" to "UI 风格", "language" to "应用语言", "batteryPreview" to "电量卡片预览", "islandPreview" to "超级岛预览",
-        "nativeScope" to "系统原生适配", "restartHosts" to "重启作用域", "overlayPermission" to "悬浮显示权限",
+        "nativeScope" to "系统原生适配", "restartHosts" to "重启作用域",
         "bluetoothSettings" to "系统蓝牙设置", "connection" to "连接设置", "diagnostics" to "连接诊断",
         "exportLogs" to "导出日志", "about" to "关于 HyperPods-X",
     )

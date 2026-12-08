@@ -7,7 +7,27 @@ package com.hyper.podsrx.protocol
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 
-data class Proximity(val modelId: Int, val lidOpen: Boolean, val batteries: List<Battery>, val precise: Boolean)
+data class Proximity(
+    val modelId: Int,
+    val lidOpen: Boolean,
+    val batteries: List<Battery>,
+    val precise: Boolean,
+    val inEar: Boolean = false,
+    val primaryInCase: Boolean = false,
+    val secondaryInCase: Boolean = false,
+    val sourceCount: Int = 0,
+    val audioState: Int = 0,
+    val lastConnectSuffix: String = "",
+) {
+    val anyInCase: Boolean get() = primaryInCase || secondaryInCase
+    val bothInCase: Boolean get() = primaryInCase && secondaryInCase
+    val remoteAudioActive: Boolean get() = audioState != 0
+
+    fun lastConnectMatches(localMac: String?): Boolean {
+        if (lastConnectSuffix.length != 8 || localMac.isNullOrBlank()) return false
+        return localMac.endsWith(lastConnectSuffix, ignoreCase = true)
+    }
+}
 /** Apple manufacturer data may contain several length-prefixed Continuity messages. */
 object AppleAdvertisement {
     fun proximityMessages(data: ByteArray): List<ByteArray> {
@@ -57,7 +77,28 @@ object ProximityCodec {
                 Battery(component, when (n) { in 0..9 -> n * 10; in 10..14 -> 100; else -> null }, charge and mask != 0, n != 15)
             }
         }
-        return Proximity((data.u(3) shl 8) or data.u(4), data.u(8) and 8 == 0, batteries, decrypted != null)
+        val sourceCount = (data.u(10) shr 2) and 0x03
+        val audioState = data.u(10) and 0x03
+        val lastConnectSuffix = if (decrypted != null) {
+            val b0 = decrypted.u(4)
+            val b1 = decrypted.u(5)
+            val b2 = decrypted.u(6)
+            if (b0 == 0 && b1 == 0 && b2 == 0) "" else "%02X:%02X:%02X".format(b0, b1, b2)
+        } else {
+            ""
+        }
+        return Proximity(
+            modelId = (data.u(3) shl 8) or data.u(4),
+            lidOpen = data.u(8) and 8 == 0,
+            batteries = batteries,
+            precise = decrypted != null,
+            inEar = (flags and 0x0A) != 0,
+            primaryInCase = (flags and 0x04) != 0,
+            secondaryInCase = (flags and 0x10) != 0,
+            sourceCount = sourceCount,
+            audioState = audioState,
+            lastConnectSuffix = lastConnectSuffix,
+        )
     }
 }
 

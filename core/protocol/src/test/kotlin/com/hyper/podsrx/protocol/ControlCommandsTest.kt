@@ -172,4 +172,30 @@ class ControlCommandsTest {
         commands.cancelReadback(1)
         assertTrue(commands.opened())
     }
+
+    @Test fun controlRulesValidateIdsAndRanges() {
+        assertTrue(ControlCommands.allowed(0x0d, listOf(1)))
+        assertTrue(ControlCommands.allowed(0x0d, listOf(4)))
+        assertFalse(ControlCommands.allowed(0x0d, listOf(0)))
+        assertFalse(ControlCommands.allowed(0x0d, listOf(5)))
+
+        assertTrue(ControlCommands.allowed(0x1f, listOf(15)))
+        assertTrue(ControlCommands.allowed(0x1f, listOf(100)))
+        assertFalse(ControlCommands.allowed(0x1f, listOf(14)))
+        assertFalse(ControlCommands.allowed(0x1f, listOf(101)))
+
+        assertTrue(ControlCommands.allowed(0x2e, listOf(0)))
+        assertTrue(ControlCommands.allowed(0x2e, listOf(100)))
+        assertFalse(ControlCommands.allowed(0x2e, listOf(101)))
+
+        assertTrue(ControlCommands.allowed(0x01, listOf(0, 0, 0, 0)))
+        assertFalse(ControlCommands.allowed(0x01, listOf(3)))
+        assertFalse(ControlCommands.allowed(0x99, listOf(1)))
+        assertFalse(ControlCommands.allowed(0x0d, listOf(1, 256)))
+    }
+
+    @Test fun valuesForWriteKeepTrailingBytesExceptAdaptive() {
+        assertEquals(listOf(65), ControlCommands.valuesForWrite(0x2e, 65, listOf(50, 1, 2, 3)))
+        assertEquals(listOf(2, 9, 8, 7), ControlCommands.valuesForWrite(0x0d, 2, listOf(1, 9, 8, 7, 6)))
+    }
 }

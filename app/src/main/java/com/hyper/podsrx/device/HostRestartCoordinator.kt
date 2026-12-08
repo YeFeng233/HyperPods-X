@@ -110,7 +110,7 @@ object HostRestartCoordinator {
                         check(bluetooth.code == 0) { strings(R.string.spatial_restart_bluetooth) }
                     }
                     FrameworkBridge.publish()
-                    PodsService.spatialRefresh()
+                    DeviceRepository.spatialRefresh()
                     HostReloadCoordinator.onServiceBound(service)
                     val stopped = if (previous.isEmpty()) text(R.string.no_old_scope_processes) else text(R.string.old_scope_processes_stopped)
                     finish(when {

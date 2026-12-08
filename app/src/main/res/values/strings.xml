@@ -603,4 +603,18 @@
     <string name="more_cancellation">"More Cancellation"</string>
     <string name="strength_swipe_hint">"Slide %1$s to continuously increase noise cancellation."</string>
     <string name="file_picker_failed">"Unable to open the save dialog. Try again later"</string>
+    <string name="status_bar_battery">"Status Bar Battery Icon"</string>
+    <string name="multipoint_section_title">"Multipoint &amp; Seamless Switching"</string>
+    <string name="vendor_spoof_title">"Apple VendorID Spoofing (0x004C)"</string>
+    <string name="vendor_spoof_description">"Spoofs the local Bluetooth SDP Vendor ID to Apple Inc. Toggle Bluetooth off and on to apply."</string>
+    <string name="vendor_spoof_restart_bluetooth_hint">"VendorID spoofing updated. Toggle Bluetooth off and on to apply"</string>
+    <string name="smart_routing_title">"Seamless Switching (Smart Routing)"</string>
+    <string name="smart_routing_description">"Automatically yield and reclaim AirPods audio with other Apple devices."</string>
+    <string name="smart_routing_take_over">"Switch Audio to This Device"</string>
+    <string name="smart_routing_footnote">"Requires Apple VendorID spoofing and Bluetooth restart. May affect non-Apple Bluetooth accessories that check local SDP Vendor ID."</string>
+    <string name="smart_routing_requires_vendor_spoof">"Enable Apple VendorID spoofing and Seamless Switching first"</string>
+    <string name="smart_routing_local_mac_unavailable">"Local Bluetooth address unavailable; check Bluetooth host scope"</string>
+    <string name="smart_routing_other_device">"other device"</string>
+    <string name="smart_routing_yielded_log">"Audio switched to %1$s"</string>
+    <string name="smart_routing_claimed_log">"Reclaimed AirPods audio to this device"</string>
 </resources>
