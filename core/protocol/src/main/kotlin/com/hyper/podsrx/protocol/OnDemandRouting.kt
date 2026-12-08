@@ -229,13 +229,24 @@ class OnDemandRoutingPolicy(
         else -> AudioGateMode.ALLOW
     }
 
+    fun touchStandbyGrace(nowMs: Long) {
+        if (yieldedAtMs != null) {
+            yieldedAtMs = nowMs
+        }
+        if (intent == WakeIntent.STEALTH_CONTROL) {
+            stealthActiveAtMs = nowMs
+        }
+    }
+
+    @JvmOverloads
     fun standbyRetireDelayMs(
         controlConnected: Boolean,
         audioConnected: Boolean,
         hasPendingControls: Boolean,
         nowMs: Long,
+        inEar: Boolean = false,
     ): Long? {
-        if (!controlConnected || audioConnected || hasPendingControls) return null
+        if (!controlConnected || audioConnected || hasPendingControls || inEar) return null
         val yieldedDelay = yieldedAtMs?.let {
             val elapsed = (nowMs - it).coerceAtLeast(0L)
             (standbyGraceMs - elapsed).coerceAtLeast(0L)

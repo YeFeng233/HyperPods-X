@@ -52,7 +52,8 @@ import java.util.concurrent.atomic.AtomicLong;
 final class HostControlSession {
     private static final String TAG = "HyperPods-X";
     private static final UUID AACP_UUID = UUID.fromString("74ec2172-0bad-4d01-8f77-997b2be0722a");
-    private static final long HANDSHAKE_INTERVAL_MS = 200L;
+    private static final long HANDSHAKE_INTERVAL_MS = 60L;
+    private static final long KEY_REQUEST_DELAY_MS = 150L;
     private static final long NATIVE_SETTING_READBACK_MS = 500L;
     private static final long SILENT_HANDSHAKE_MS = 5000L;
     private static final long AUDIO_WAIT_MS = 3000L;
@@ -715,8 +716,9 @@ final class HostControlSession {
             return;
         }
 
-        boolean isOnDemandPage = !currentlyLinked && currentIntent != WakeIntent.PASSIVE;
-        if (currentlyLinked) {
+        boolean isOnDemandWake = currentIntent != WakeIntent.PASSIVE;
+        boolean isOnDemandPage = !currentlyLinked && isOnDemandWake;
+        if (currentlyLinked && !isOnDemandWake) {
             long audioWait = linkedAt + AUDIO_WAIT_MS - now;
             if (Boolean.FALSE.equals(audioConnected) && audioWait > 0) {
                 scheduleConnect(audioWait);
@@ -730,7 +732,7 @@ final class HostControlSession {
 
         if (nativeAacp != null) {
             try {
-                int route = nativeAacp.route(targetAddr, isOnDemandPage);
+                int route = nativeAacp.route(targetAddr, isOnDemandWake);
                 if (route != HubWire.AACP_DIRECT) {
                     scheduleConnect(PHONE_RECHECK_MS);
                     return;
@@ -742,7 +744,7 @@ final class HostControlSession {
         }
 
         activePageAttempt = isOnDemandPage;
-        if (isOnDemandPage && spatialClient != null) {
+        if (isOnDemandWake && spatialClient != null) {
             spatialClient.setAudioGate(targetAddr, AudioGateMode.BLOCK_STEALTH_CONTROL);
         }
 
@@ -759,13 +761,14 @@ final class HostControlSession {
         directSession = session;
         directSettingsReady = false;
 
-        Thread reader = new Thread(() -> runDirectSocketLoop(opened, session, targetAddr, isOnDemandPage),
+        Thread reader = new Thread(() -> runDirectSocketLoop(opened, session, targetAddr, isOnDemandWake, isOnDemandPage),
             "hyperpods-aacp-rx-" + session);
         directReadThread = reader;
         reader.start();
     }
 
-    private void runDirectSocketLoop(BluetoothSocket socket, long session, String targetAddr, boolean isOnDemandPage) {
+    private void runDirectSocketLoop(BluetoothSocket socket, long session, String targetAddr,
+            boolean isOnDemandWake, boolean isOnDemandPage) {
         long pageTimeoutMs = isOnDemandPage ? ON_DEMAND_PAGE_TIMEOUT_MS : NORMAL_PAGE_TIMEOUT_MS;
         Runnable pageTimeoutTask = () -> {
             if (!socket.isConnected()) closeQuietly(socket);
@@ -775,6 +778,7 @@ final class HostControlSession {
         AtomicBoolean received = new AtomicBoolean(false);
         AtomicBoolean settled = new AtomicBoolean(false);
         AtomicBoolean silent = new AtomicBoolean(false);
+        boolean opened = false;
         Runnable watchdogTask = null;
 
         try {
@@ -786,7 +790,6 @@ final class HostControlSession {
                 wakePolicy.onPageSucceeded(SystemClock.elapsedRealtime());
             }
             activePageAttempt = false;
-            markOpened();
 
             List<byte[]> setup = Aacp.INSTANCE.settingsRequest();
             for (int i = 0; i < setup.size(); i++) {
@@ -794,10 +797,16 @@ final class HostControlSession {
                 writePacket(setup.get(i));
             }
             directSettingsReady = true;
-            Thread.sleep(HANDSHAKE_INTERVAL_MS);
-            writePacket(Aacp.INSTANCE.keyRequest(1));
-            writePacket(Aacp.INSTANCE.keyRequest(4));
-            ioHandler.postDelayed(this::flushDeferredControlIfReady, 350L);
+            opened = true;
+            markOpened();
+            ioHandler.postDelayed(() -> {
+                if (closed || nativeAttached || directSocket != socket) return;
+                try {
+                    writePacket(Aacp.INSTANCE.keyRequest(1));
+                    writePacket(Aacp.INSTANCE.keyRequest(4));
+                } catch (IOException ignored) {}
+            }, KEY_REQUEST_DELAY_MS);
+            ioHandler.postDelayed(this::flushDeferredControlIfReady, 250L);
 
             watchdogTask = () -> {
                 if (closed || directSocket != socket || settled.get()) return;
@@ -837,6 +846,13 @@ final class HostControlSession {
                     spatialClient.setAudioGate(targetAddr, fallbackGate);
                 }
                 listener.onPageFailed();
+            } else if (!opened && isOnDemandWake && connectAttempts >= 1) {
+                if (spatialClient != null) {
+                    AudioGateMode fallbackGate = listener.isSmartRoutingYielded()
+                        ? AudioGateMode.BLOCK_YIELDED : AudioGateMode.ALLOW;
+                    spatialClient.setAudioGate(targetAddr, fallbackGate);
+                }
+                listener.onPageFailed();
             }
             handleDisconnected(error.getMessage());
         } finally {
@@ -854,7 +870,8 @@ final class HostControlSession {
                 } else {
                     connectAttempts++;
                     if (connectAttempts < 2) {
-                        scheduleConnect(2000L);
+                        long retryDelay = (!received.get() && isOnDemandWake && !isOnDemandPage) ? 250L : 2000L;
+                        scheduleConnect(retryDelay);
                     }
                 }
             }

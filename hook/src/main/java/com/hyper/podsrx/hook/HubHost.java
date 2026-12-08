@@ -229,7 +229,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
                     }
                     if (host.earDetection != null) host.earDetection.onConnectionChanged(host.address, connected);
                     if (host.conversation != null) host.conversation.onConnectionChanged(host.address, connected);
-                    if (host.smartRouting != null) host.smartRouting.onConnectionChanged(connected);
+                    if (host.smartRouting != null) host.smartRouting.onConnectionChanged(connected, forReadback);
                     if (host.spatialTracker != null) host.spatialTracker.onConnectionChanged(connected, forReadback);
                     host.sight();
                     host.refreshControlFromSession();
@@ -290,6 +290,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         host.smartRouting = new HostSmartRouting(context, preferences, host.spatialClient, host.wakePolicy, new HostSmartRouting.HostBridge() {
             @Override public String boundAddress() { return host.address; }
             @Override public boolean isControlConnected() { return host.controlSession != null && host.controlSession.isConnected(); }
+            @Override public boolean isReadingBack() { return host.controlSession != null && host.controlSession.isReadingBack(); }
             @Override public boolean hasPendingControlWork() { return host.controlSession != null && host.controlSession.hasPendingWork(); }
             @Override public Boolean lidOpen() { return host.lid.open(); }
             @Override public Map<Integer, Reading> readings() {
@@ -601,6 +602,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         if (!lid.observe(status.getLidOpen(), capturedAt, source)) return;
         synchronized (this) { ledger.apply(status.getBatteries(), status.getPrecise(), false, now); }
         alert();
+        if (smartRouting != null) smartRouting.onProximityHeard();
     }
 
     @Override public void caseStatus(List<Battery> values, String source) {
@@ -611,6 +613,7 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
         DiagnosticLog.i(TAG, "Case status " + source + ": " + describe(values));
         synchronized (this) { ledger.apply(values, true, false, now); }
         alert();
+        if (smartRouting != null) smartRouting.onProximityHeard();
     }
 
     /** Such as "L100+ R98 C89", a plus marking a charging part. */

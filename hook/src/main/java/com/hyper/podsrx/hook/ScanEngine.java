@@ -62,6 +62,7 @@ final class ScanEngine {
     private boolean liveIdle;
     private long liveStartedAt = Long.MIN_VALUE / 2, boxStartedAt = Long.MIN_VALUE / 2;
     private long lastHeardMs = Long.MIN_VALUE / 2;
+    private long screenOnAtMs = Long.MIN_VALUE / 2;
     private int starts;
     private final Runnable evaluate = this::evaluate;
     private final Runnable tick = new Runnable() {
@@ -87,6 +88,7 @@ final class ScanEngine {
 
     void start() {
         screenOn = context.getSystemService(PowerManager.class).isInteractive();
+        if (screenOn) screenOnAtMs = SystemClock.elapsedRealtime();
         receiver = new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent intent) {
                 if (closed || !ReloadLifecycle.isActive()) return;
@@ -139,6 +141,7 @@ final class ScanEngine {
         String action = intent.getAction();
         if (Intent.ACTION_SCREEN_ON.equals(action)) {
             screenOn = true;
+            screenOnAtMs = SystemClock.elapsedRealtime();
             listener.onScreen(true);
             main.removeCallbacks(tick);
             main.postDelayed(tick, TICK_MS);
@@ -171,7 +174,8 @@ final class ScanEngine {
             BluetoothLeScanner scanner = adapter.getBluetoothLeScanner();
             long now = SystemClock.elapsedRealtime();
             boolean controlUp = listener.controlConnected();
-            boolean dormantLowPower = !controlUp && listener.smartRoutingStandby() && (now - lastHeardMs >= DORMANT_BURST_MS);
+            long recentWakeMs = Math.max(lastHeardMs, screenOnAtMs);
+            boolean dormantLowPower = !controlUp && listener.smartRoutingStandby() && (now - recentWakeMs >= DORMANT_BURST_MS);
             boolean idle = dormantLowPower || presence.shouldIdle(now, controlUp);
             if (live != null && liveIdle != idle) stopLive();
             if (scanner != null) {

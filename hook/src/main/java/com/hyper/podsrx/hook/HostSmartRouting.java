@@ -39,8 +39,8 @@ import java.util.Map;
 
 /**
  * Host-resident Smart Routing coordinator inside {@code com.xiaomi.bluetooth}.
- * Owns multipoint takeover/yield decisions, stealth AACP-first wakes, 12s idle release,
- * screen-off release, screen-on pre-warm, and Super Island yield banners without app IPC.
+ * Owns multipoint takeover/yield decisions, stealth AACP-first wakes, standby retirement
+ * when out of ear, screen-on pre-warm, and Super Island yield banners without app IPC.
  */
 @SuppressLint("MissingPermission")
 final class HostSmartRouting {
@@ -54,13 +54,14 @@ final class HostSmartRouting {
     private static final long CONNECT_AFTER_HIJACK_MS = 30L;
     private static final long UNMUTE_SETTLE_MS = 60L;
     private static final long TAKEOVER_MUTE_TIMEOUT_MS = 2_500L;
-    private static final long WAKE_SETTLE_MS = 250L;
-    private static final long IDLE_AUDIO_RELEASE_MS = 12_000L;
+    private static final long WAKE_SETTLE_MS = 350L;
     private static final long ON_DEMAND_WAKE_EXPIRE_MS = 12_500L;
+    private static final long SCREEN_ON_PREWARM_WINDOW_MS = 10_000L;
 
     interface HostBridge {
         String boundAddress();
         boolean isControlConnected();
+        boolean isReadingBack();
         boolean hasPendingControlWork();
         Boolean lidOpen();
         Map<Integer, Reading> readings();
@@ -95,6 +96,8 @@ final class HostSmartRouting {
     private boolean audioStateKnown;
     private boolean audioReady;
     private int wearCount = -1;
+    private boolean lastKnownOutOfEar;
+    private long screenOnPreWarmUntil;
     private long yieldCooldownUntil;
     private long takeOverGraceUntil;
     private long disconnectPendingUntil;
@@ -111,7 +114,6 @@ final class HostSmartRouting {
     private final Runnable settleWakeRunnable = this::executePendingTakeOver;
     private final Runnable expireWakeRunnable = this::expirePendingWake;
     private final Runnable standbyRetireRunnable = this::maybeRetireStandby;
-    private final Runnable idleAudioReleaseRunnable = () -> releaseIdleAudio("media-idle");
 
     private final BroadcastReceiver systemReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent intent) {
@@ -204,9 +206,10 @@ final class HostSmartRouting {
         return !bridge.boundAddress().isEmpty() && isSmartRoutingEnabled();
     }
 
-    void onConnectionChanged(boolean connected) {
+    void onConnectionChanged(boolean connected, boolean forReadback) {
         onMain(() -> {
             if (!connected) {
+                if (forReadback) return;
                 unmuteAfterTakeOver();
                 main.removeCallbacks(retryPlaybackAfterCooldown);
                 main.removeCallbacks(standbyRetireRunnable);
@@ -214,6 +217,7 @@ final class HostSmartRouting {
                 policy.reset();
                 ownsSeen = false;
                 peersSeen = false;
+                lastKnownOutOfEar = (wearCount == 0);
                 wearCount = -1;
                 applyBanner(yieldBanner.onReclaimedOrDisconnected());
                 yieldCooldownUntil = 0L;
@@ -222,8 +226,12 @@ final class HostSmartRouting {
                 bridge.onSmartRoutingStateChanged();
                 return;
             }
-            ownsSeen = false;
-            peersSeen = false;
+            if (!forReadback) {
+                ownsSeen = false;
+                peersSeen = false;
+            }
+            lastKnownOutOfEar = false;
+            screenOnPreWarmUntil = 0L;
             if (pendingWake != null) {
                 main.removeCallbacks(settleWakeRunnable);
                 main.postDelayed(settleWakeRunnable, WAKE_SETTLE_MS);
@@ -238,7 +246,30 @@ final class HostSmartRouting {
 
     void onWearing(Event.Wearing event) {
         if (event == null) return;
-        onMain(() -> wearCount = event.getInEarCount());
+        onMain(() -> {
+            int previous = wearCount;
+            wearCount = event.getInEarCount();
+            if (wearCount > 0) {
+                lastKnownOutOfEar = false;
+            } else if (previous > 0) {
+                synchronized (wakePolicy) {
+                    wakePolicy.touchStandbyGrace(SystemClock.elapsedRealtime());
+                }
+            }
+            scheduleStandbyRetirementCheck();
+        });
+    }
+
+    void onProximityHeard() {
+        onMain(() -> {
+            if (closed) return;
+            if (Boolean.TRUE.equals(bridge.lidOpen())) {
+                lastKnownOutOfEar = false;
+            }
+            if (screenOnPreWarmUntil > SystemClock.elapsedRealtime()) {
+                maybePreWarmOnScreenOn();
+            }
+        });
     }
 
     void onConnectedDevices(Event.ConnectedDevices event) {
@@ -332,7 +363,7 @@ final class HostSmartRouting {
                 scheduleStandbyRetirementCheck();
                 return;
             }
-            if (bridge.isControlConnected()) {
+            if (bridge.isControlConnected() || bridge.isReadingBack()) {
                 bridge.touchStealthActivity();
                 scheduleStandbyRetirementCheck();
                 return;
@@ -351,16 +382,23 @@ final class HostSmartRouting {
             if (!canOperate()) return;
             String selfMac = localBluetoothMac();
             if (!SmartRoutingCodec.INSTANCE.isValidMac(selfMac)) return;
+            boolean localAudio = isAudioConnected();
             if (!bridge.isControlConnected()) {
+                if (bridge.isReadingBack()) {
+                    if (localAudio && !manual && !reverse) return;
+                    long now = SystemClock.elapsedRealtime();
+                    pendingWake = new PendingWake(manual, reverse, now);
+                    main.removeCallbacks(expireWakeRunnable);
+                    main.postDelayed(expireWakeRunnable, ON_DEMAND_WAKE_EXPIRE_MS);
+                    return;
+                }
                 beginOnDemandTakeOver(manual, reverse);
                 return;
             }
             if (!manual && !reverse && !isReadyForAutoTakeOver()) return;
-            boolean localAudio = isAudioConnected();
             List<SmartRoutingAction> actions = policy.requestTakeOver(selfMac, manual, reverse, localAudio);
             bridge.onSmartRoutingStateChanged();
             if (!actions.isEmpty()) {
-                main.removeCallbacks(idleAudioReleaseRunnable);
                 synchronized (wakePolicy) { wakePolicy.onReclaimedOrAudioConnected(); }
                 takeOverGraceUntil = SystemClock.elapsedRealtime() + TAKEOVER_AUDIO_SOURCE_GRACE_MS;
                 boolean connectsAudio = actions.stream().anyMatch(a -> a instanceof SmartRoutingAction.ConnectAudio);
@@ -377,11 +415,6 @@ final class HostSmartRouting {
         onMain(() -> {
             hostMusicActive = musicActive;
             if (!canOperate()) return;
-            if (musicActive || enteringCall) {
-                main.removeCallbacks(idleAudioReleaseRunnable);
-            } else {
-                scheduleIdleAudioReleaseIfSilent();
-            }
             long now = SystemClock.elapsedRealtime();
             HeadsetPresence presence = currentPresence(now);
             PlaybackWakeDecision decision;
@@ -404,7 +437,6 @@ final class HostSmartRouting {
         disconnectPendingUntil = 0L;
         synchronized (wakePolicy) { wakePolicy.onReclaimedOrAudioConnected(); }
         scheduleStandbyRetirementCheck();
-        scheduleIdleAudioReleaseIfSilent();
         if (!isActive()) return;
         if (SystemClock.elapsedRealtime() < takeOverGraceUntil) return;
         String selfMac = localBluetoothMac();
@@ -417,7 +449,6 @@ final class HostSmartRouting {
 
     private void onAudioRouteDisconnected() {
         disconnectPendingUntil = 0L;
-        main.removeCallbacks(idleAudioReleaseRunnable);
         if (policy.snapshot(localBluetoothMac()).getYieldedToPeer()) {
             synchronized (wakePolicy) { wakePolicy.onYielded(SystemClock.elapsedRealtime()); }
         }
@@ -425,21 +456,30 @@ final class HostSmartRouting {
     }
 
     private void onScreenOff() {
+        screenOnPreWarmUntil = 0L;
         if (!canOperate()) return;
         main.removeCallbacks(playbackDebounceRunnable);
-        main.removeCallbacks(idleAudioReleaseRunnable);
-        if (!hostMusicActive && audio != null && audio.getMode() == AudioManager.MODE_NORMAL && isAudioConnected()) {
-            releaseIdleAudio("screen-off");
-        }
     }
 
     private void onScreenOn() {
         if (!canOperate()) return;
         if (bridge.isControlConnected() || isAudioConnected() || pendingWake != null) return;
+        screenOnPreWarmUntil = SystemClock.elapsedRealtime() + SCREEN_ON_PREWARM_WINDOW_MS;
+        maybePreWarmOnScreenOn();
+    }
+
+    private void maybePreWarmOnScreenOn() {
+        if (!canOperate() || bridge.isControlConnected() || isAudioConnected() || pendingWake != null) {
+            screenOnPreWarmUntil = 0L;
+            return;
+        }
         long now = SystemClock.elapsedRealtime();
+        if (now > screenOnPreWarmUntil || lastKnownOutOfEar) return;
         HeadsetPresence presence = currentPresence(now);
-        if (!presence.getNearby() || presence.getAllInCase() || !presence.getInEarKnown() || !presence.getInEar()) return;
-        if (!presence.allowsAutoAudioTakeOver(now, false, HeadsetPresence.PRESENCE_FRESH_MS)) return;
+        if (presence.getAllInCase() || !presence.allowsAutoAudioTakeOver(now, false, HeadsetPresence.PRESENCE_FRESH_MS)) {
+            return;
+        }
+        screenOnPreWarmUntil = 0L;
         String addr = bridge.boundAddress();
         ioHandler.post(() -> {
             if (spatialClient != null) spatialClient.setAudioGate(addr, AudioGateMode.BLOCK_STEALTH_CONTROL);
@@ -491,32 +531,6 @@ final class HostSmartRouting {
         if (decision instanceof PlaybackWakeDecision.WakeTakeOver) {
             takeOver(false, false);
         }
-    }
-
-    private void scheduleIdleAudioReleaseIfSilent() {
-        main.removeCallbacks(idleAudioReleaseRunnable);
-        if (closed || !canOperate() || hostMusicActive || audio == null
-            || audio.getMode() != AudioManager.MODE_NORMAL || !isAudioConnected()) return;
-        main.postDelayed(idleAudioReleaseRunnable, IDLE_AUDIO_RELEASE_MS);
-    }
-
-    private void releaseIdleAudio(String reason) {
-        main.removeCallbacks(idleAudioReleaseRunnable);
-        if (closed || !canOperate() || hostMusicActive || audio == null
-            || audio.getMode() != AudioManager.MODE_NORMAL || !isAudioConnected()) return;
-        DiagnosticLog.i(TAG, "Host SmartRouting releasing idle audio route (" + reason + ")");
-        unmuteAfterTakeOver();
-        takeOverGraceUntil = 0L;
-        disconnectPendingUntil = SystemClock.elapsedRealtime() + DISCONNECT_PENDING_MS;
-        synchronized (wakePolicy) { wakePolicy.onYielded(SystemClock.elapsedRealtime()); }
-        String addr = bridge.boundAddress();
-        ioHandler.post(() -> {
-            if (spatialClient != null) {
-                spatialClient.setAudioGate(addr, AudioGateMode.BLOCK_YIELDED);
-                spatialClient.setAudioRoute(addr, false);
-            }
-        });
-        scheduleStandbyRetirementCheck();
     }
 
     private void beginOnDemandTakeOver(boolean manual, boolean reverse) {
@@ -573,7 +587,8 @@ final class HostSmartRouting {
                 bridge.isControlConnected(),
                 isAudioConnected(),
                 pendingWake != null || bridge.hasPendingControlWork(),
-                SystemClock.elapsedRealtime()
+                SystemClock.elapsedRealtime(),
+                wearCount > 0
             );
         }
         if (delayMs != null) {
@@ -589,7 +604,8 @@ final class HostSmartRouting {
                 bridge.isControlConnected(),
                 isAudioConnected(),
                 pendingWake != null || bridge.hasPendingControlWork(),
-                SystemClock.elapsedRealtime()
+                SystemClock.elapsedRealtime(),
+                wearCount > 0
             );
         }
         if (delayMs == null) return;
@@ -646,7 +662,6 @@ final class HostSmartRouting {
                         try { Thread.sleep(CONNECT_AFTER_HIJACK_MS); } catch (InterruptedException ignored) {}
                     }
                     if (spatialClient != null) {
-                        spatialClient.setAudioGate(addr, AudioGateMode.ALLOW);
                         spatialClient.setAudioRoute(addr, true);
                     }
                 }

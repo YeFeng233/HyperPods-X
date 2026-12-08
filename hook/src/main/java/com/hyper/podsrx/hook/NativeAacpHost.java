@@ -181,8 +181,21 @@ final class NativeAacpHost {
     synchronized boolean retireStandby() {
         standbyAllowed = false;
         if (closed || link == null || !link.socket.isConnected()) return true;
-        if (link.owner == null || disconnectDevice == null) return false;
         Link expected = link;
+        if (expected.owner == null || disconnectDevice == null) {
+            try {
+                allowInternalDisconnect = true;
+                expected.socket.close();
+                DiagnosticLog.i(TAG, "Closed native AACP standby socket directly");
+                return true;
+            } catch (IOException | RuntimeException error) {
+                DiagnosticLog.w(TAG, "Direct native AACP standby close failed", error);
+                return false;
+            } finally {
+                allowInternalDisconnect = false;
+                forgetLink();
+            }
+        }
         BluetoothDevice device = expected.socket.getRemoteDevice();
         return expected.owner.post(() -> {
             synchronized (this) {

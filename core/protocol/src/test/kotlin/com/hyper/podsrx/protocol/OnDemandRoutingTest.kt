@@ -129,4 +129,44 @@ class OnDemandRoutingTest {
             policy.evaluatePlaybackActivity(musicActive = true, enteringCall = false, presence = presence, controlConnected = false, nowMs = 2_150L),
         )
     }
+
+    @Test
+    fun inEarKeepsYieldedStandbyAliveAndRemovalRefreshesGraceWindow() {
+        val policy = OnDemandRoutingPolicy(standbyGraceMs = 90_000L, stealthIdleMs = 45_000L)
+        policy.onYielded(nowMs = 10_000L)
+
+        // While worn in-ear, standby never retires even long after standbyGraceMs
+        assertNull(
+            policy.standbyRetireDelayMs(
+                controlConnected = true,
+                audioConnected = false,
+                hasPendingControls = false,
+                nowMs = 600_000L,
+                inEar = true,
+            )
+        )
+
+        // Taking buds out refreshes the grace window so retirement waits a full 90s
+        policy.touchStandbyGrace(nowMs = 600_000L)
+        assertEquals(
+            90_000L,
+            policy.standbyRetireDelayMs(
+                controlConnected = true,
+                audioConnected = false,
+                hasPendingControls = false,
+                nowMs = 600_000L,
+                inEar = false,
+            ),
+        )
+        assertEquals(
+            0L,
+            policy.standbyRetireDelayMs(
+                controlConnected = true,
+                audioConnected = false,
+                hasPendingControls = false,
+                nowMs = 690_000L,
+                inEar = false,
+            ),
+        )
+    }
 }
