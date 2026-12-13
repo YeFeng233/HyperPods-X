@@ -362,8 +362,19 @@ public final class HyperPodsModule extends XposedModule {
                 return result;
             });
             moduleLog(Log.INFO, "HyperPods-Audio", "Installed AVRCP absolute volume sync hook", null);
+            // The service callback is remote-only. Adaptive updates use the manager directly.
+            Method reported = avrcp.getDeclaredMethod("setVolume", int.class);
+            hook(reported).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object result = chain.proceed();
+                Object service = chain.getThisObject();
+                int raw = (Integer) chain.getArg(0);
+                main.post(() -> {
+                    if (audioHost != null) audioHost.onAvrcpReported(service, raw);
+                });
+                return result;
+            });
         } catch (Throwable error) {
-            moduleLog(Log.WARN, "HyperPods-Audio", "AVRCP absolute volume sync hook unavailable", error);
+            moduleLog(Log.WARN, "HyperPods-Audio", "Some AVRCP volume hooks unavailable", error);
         }
     }
 

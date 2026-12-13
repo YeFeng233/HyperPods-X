@@ -179,6 +179,20 @@ final class SpatialBridgeClient {
         return request(SpatialWire.AUDIO_ROUTE, address, extra).getBoolean("ok", false);
     }
 
+    void volumeOwnership(String address, boolean owned) {
+        Bundle extra = new Bundle();
+        extra.putBoolean("owned", owned);
+        request(SpatialWire.VOLUME, address, extra);
+    }
+
+    Bundle applyVolume(String address, int media, int call, long received) {
+        Bundle extra = new Bundle();
+        extra.putInt("media", media);
+        extra.putInt("call", call);
+        extra.putLong("received", received);
+        return request(SpatialWire.VOLUME, address, extra);
+    }
+
     boolean setAudioGate(String address, AudioGateMode mode) {
         if (address == null || address.isEmpty() || mode == null) return false;
         Bundle extra = new Bundle();

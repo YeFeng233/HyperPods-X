@@ -43,6 +43,16 @@ sealed interface Event {
     }
     data class Motion(val orientation:Quaternion,val service:Int):Event
     data class MotionAcknowledgement(val service:Int,val error:Long=0):Event
+    // Per-category adaptive volume targets in percent plus the firmware's ramp times.
+    data class AdaptiveVolume(
+        val media: Int,
+        val telephony: Int,
+        val voice: Int,
+        val rampUpMs: Int,
+        val rampDownMs: Int,
+    ) : Event
+    // Volume DRC metadata: the mode stays raw, the version is 0 or 1.
+    data class VolumeDrc(val mode: Int, val version: Int) : Event
     class Keys(val values: Map<Int, ByteArray>) : Event { override fun toString() = "Keys(redacted)" }
     data class Unknown(val opcode: Int, val length: Int) : Event
 }
@@ -53,7 +63,8 @@ object Aacp {
     // LibrePods 2.0.0-alpha.3 negotiates AACP 1.3 with the AirPods 5 family.
     val handshake get() = byteArrayOf(0, 0, 4, 0, 1, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     fun notifications() = header + byteArrayOf(0x0f, 0, -1, -1, -1, -1)
-    fun features() = header + byteArrayOf(0x4d, 0, 0xd7.toByte(), 0, 0, 0, 0, 0, 0, 0)
+    // Source feature bit 3 advertises support for the 0x4c adaptive volume exchange.
+    fun features() = header + byteArrayOf(0x4d, 0, 0xdf.toByte(), 0, 0, 0, 0, 0, 0, 0)
     /** Negotiate a newly opened direct socket. Some firmware sends its settings only once per L2CAP connection. */
     fun settingsRequest(): List<ByteArray> = listOf(handshake, features(), notifications())
     fun keyRequest(type: Int): ByteArray { require(type == 1 || type == 4); return header + byteArrayOf(0x30, 0, type.toByte(), 0) }
@@ -69,6 +80,13 @@ object Aacp {
     fun equalizer(values: List<Int>): ByteArray {
         require(values.size == 4 && values[0] in 1..2 && values.drop(1).all { it in 0..100 })
         return header + byteArrayOf(0x63, 0, 5, 0, 1) + values.map { it.toByte() }.toByteArray()
+    }
+    /** Report a manual change, including whether a ramp was in progress at that point. */
+    fun manualVolume(category: Int, current: Int, updated: Int, ramping: Boolean): ByteArray {
+        require(category in 1..3 && current in 0..100 && updated in 0..100)
+        val payload = byteArrayOf(3, category.toByte(), current.toByte(), updated.toByte(), if (ramping) 1 else 0)
+        // AACP header, opcode, a zero byte, then the payload length as UInt16LE and the payload.
+        return header + byteArrayOf(0x4c, 0, payload.size.toByte(), (payload.size ushr 8).toByte()) + payload
     }
     fun hasDataHeader(packet: ByteArray): Boolean =
         packet.size >= 6 && packet[0] == 4.toByte() && packet[1] == 0.toByte() &&
@@ -126,7 +144,7 @@ object Aacp {
                 Event.Equalizer(packet.u(9),packet.u(10),packet.u(11),packet.u(12)) else null
             0x4e -> if(packet.size == 14) Event.CardStatus(packet.drop(6).map{it.toInt() and 255}) else null
             0x4b -> {
-                val length = conversationFrameLength(packet) ?: return null
+                val length = audioFrameLength(packet) ?: return null
                 if (length < 0 || packet.size != length) return null
                 if (length == 10) Event.Conversation(packet.u(8), packet.u(9))
                 else Event.Unknown(opcode, packet.size)
@@ -136,17 +154,32 @@ object Aacp {
             0x2e -> decodeConnectedDevices(packet)
             0x11 -> decodeSmartRouting(packet)
             0x17 -> MotionCodec.decode(packet)?:MotionCodec.acknowledgement(packet)?:Event.Unknown(opcode,packet.size)
+            0x4c -> decodeAdaptiveVolume(packet)
             else -> Event.Unknown(opcode, packet.size)
         }
     }
-    /** Includes the eight-byte header; unknown small payloads remain opaque. */
-    internal fun conversationFrameLength(packet: ByteArray): Int? {
+    /** Conversation and volume reports both carry a UInt16LE payload size after the opcode. */
+    internal fun audioFrameLength(packet: ByteArray): Int? {
         if (packet.size < 8) return null
         if (packet.u(5) != 0) return -1
-        val payloadLength = packet.u(6) or (packet.u(7) shl 8)
-        // The known report has two payload bytes. Bound future/unknown variants
-        // so a corrupt length cannot hold the shared control/motion stream open.
-        return if (payloadLength in 1..64) 8 + payloadLength else -1
+        val size = packet.u(6) or (packet.u(7) shl 8)
+        // Bound unknown variants so corrupt lengths cannot block the control/motion stream.
+        return if (size in 1..64) 8 + size else -1
+    }
+
+    private fun decodeAdaptiveVolume(packet: ByteArray): Event? {
+        if (audioFrameLength(packet) != packet.size) return null
+        return when (packet.u(8)) {
+            1 -> if (packet.size == 16 && (9..11).all { packet.u(it) <= 100 }) {
+                Event.AdaptiveVolume(
+                    media = packet.u(9), telephony = packet.u(10), voice = packet.u(11),
+                    rampUpMs = packet.u(12) or (packet.u(13) shl 8),
+                    rampDownMs = packet.u(14) or (packet.u(15) shl 8),
+                )
+            } else null
+            4 -> if (packet.size == 11 && packet.u(10) in 0..1) Event.VolumeDrc(packet.u(9), packet.u(10)) else null
+            else -> Event.Unknown(packet.u(4), packet.size)
+        }
     }
 
     internal fun connectedDevicesFrameLength(packet: ByteArray): Int? {
@@ -295,7 +328,7 @@ class AacpFramer(private val acceptHandshake: Boolean = true) {
                 0x31 -> keyLength(pending) ?: break
                 0x63 -> 13
                 0x4e -> 14
-                0x4b -> Aacp.conversationFrameLength(pending) ?: break
+                0x4b, 0x4c -> Aacp.audioFrameLength(pending) ?: break
                 0x0e -> 13
                 0x11 -> Aacp.smartRoutingFrameLength(pending) ?: break
                 0x2e -> Aacp.connectedDevicesFrameLength(pending) ?: break
@@ -303,7 +336,7 @@ class AacpFramer(private val acceptHandshake: Boolean = true) {
                 else -> (4..pending.size - 4).firstOrNull { pending.copyOfRange(it, it + 4).contentEquals(Aacp.header) } ?: pending.size
             }
             if (size !in 6..4096) {
-                if (pending.u(4) == 0x4b) {
+                if (pending.u(4) == 0x4b || pending.u(4) == 0x4c) {
                     // Resynchronize on an actual AACP header. Byte-at-a-time
                     // skipping could mistake corrupt length bytes followed by
                     // the next frame for a 16-byte handshake and swallow it.

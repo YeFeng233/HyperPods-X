@@ -124,7 +124,7 @@ dependencies {
     implementation("androidx.compose.material3:material3:1.4.0")
     implementation("io.github.neoruaa.glasmio:glasmio-scaffold:0.1.0")
     implementation("io.github.neoruaa.glasmio:glasmio-preference:0.1.0")
-    val miuixVersion = "0.9.5-593e74a4-SNAPSHOT"
+    val miuixVersion = "0.9.5-fd606f8c-SNAPSHOT"
     implementation("top.yukonga.miuix.kmp:miuix-ui:$miuixVersion")
     implementation("top.yukonga.miuix.kmp:miuix-preference:$miuixVersion")
     implementation("top.yukonga.miuix.kmp:miuix-icons-symbol:$miuixVersion")

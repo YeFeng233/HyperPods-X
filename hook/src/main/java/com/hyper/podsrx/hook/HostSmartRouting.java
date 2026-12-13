@@ -69,6 +69,8 @@ final class HostSmartRouting {
         Map<Integer, Reading> readings();
         long lastHeardAt();
         boolean writeAacp(byte[] packet);
+        void beginVolumeClaim();
+        void confirmVolumeSource();
         boolean enqueueAnc(int mode);
         String spatialLocalMac();
         boolean requestWake(WakeIntent intent, boolean manual, boolean reverse);
@@ -388,6 +390,9 @@ final class HostSmartRouting {
             boolean remoteEvent = event.getState() != 0 && !event.getMac().isEmpty()
                 && !selfMac.isEmpty() && !event.getMac().equalsIgnoreCase(selfMac);
             if (!remoteEvent) takeOverGraceUntil = 0L;
+            if (event.getState() != 0 && !selfMac.isEmpty() && selfMac.equalsIgnoreCase(event.getMac())) {
+                bridge.confirmVolumeSource();
+            }
             boolean suppressYield = remoteEvent && SystemClock.elapsedRealtime() < takeOverGraceUntil;
             boolean localAudio = isAudioConnected() && SystemClock.elapsedRealtime() >= disconnectPendingUntil;
             List<SmartRoutingAction> actions = policy.onAudioSource(selfMac, event, localAudio, suppressYield);
@@ -720,6 +725,7 @@ final class HostSmartRouting {
             } else if (action instanceof SmartRoutingAction.YieldedToPeer yielded) {
                 applyBanner(yieldBanner.onYield(yielded.getPeerHint(), yielded.getReversed(), SystemClock.elapsedRealtime()));
             } else if (action instanceof SmartRoutingAction.ClaimedAudio) {
+                bridge.beginVolumeClaim();
                 applyBanner(yieldBanner.onReclaimedOrDisconnected());
             }
         }

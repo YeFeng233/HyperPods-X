@@ -13,6 +13,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.media.AudioManager;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.ParcelUuid;
@@ -24,6 +25,7 @@ import com.hyper.podsrx.protocol.Battery;
 import com.hyper.podsrx.protocol.ControlCommands;
 import com.hyper.podsrx.protocol.Event;
 import com.hyper.podsrx.protocol.OnDemandRoutingPolicy;
+import com.hyper.podsrx.protocol.SmartRoutingCodec;
 import com.hyper.podsrx.protocol.WakeIntent;
 import java.io.IOException;
 import java.io.InputStream;
@@ -113,6 +115,7 @@ final class HostControlSession {
     private volatile Boolean audioConnected;
     private volatile long linkedAt;
 
+    private volatile HostAdaptiveVolume volume;
     private volatile boolean nativeAttached;
     private volatile long nativeSession;
     private volatile long directSession;
@@ -169,6 +172,11 @@ final class HostControlSession {
             if (closed || !ReloadLifecycle.isActive() || intent == null) return;
             String action = intent.getAction();
             if (action == null) return;
+            if (HostAdaptiveVolume.CHANGED.equals(action)) {
+                HostAdaptiveVolume current = volume;
+                if (current != null) current.changed(intent);
+                return;
+            }
             if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
                 int btState = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
                 if (btState == BluetoothAdapter.STATE_ON) {
@@ -229,6 +237,7 @@ final class HostControlSession {
         restoreCachedMetadata();
 
         IntentFilter filter = new IntentFilter();
+        filter.addAction(HostAdaptiveVolume.CHANGED);
         filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
         filter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
         filter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
@@ -249,6 +258,7 @@ final class HostControlSession {
         synchronized (stateLock) {
             changed = !address.equalsIgnoreCase(normalized);
             if (!changed) return;
+            volume = null;
             address = normalized;
             connected = false;
             controls.clear();
@@ -480,6 +490,26 @@ final class HostControlSession {
                 scheduleConnect(0);
             }
         });
+    }
+
+    void beginVolumeClaim() {
+        HostAdaptiveVolume current = volume;
+        if (current != null) current.beginClaim();
+    }
+
+    void confirmVolumeSource() {
+        HostAdaptiveVolume current = volume;
+        if (current != null) current.confirmSource();
+    }
+
+    boolean volumeSettingPending() {
+        synchronized (stateLock) { return pendingIds.contains(HostAdaptiveVolume.PERSONALIZED); }
+    }
+
+    boolean isVolumeSession(HostAdaptiveVolume expected, String target) {
+        synchronized (stateLock) {
+            return !closed && ReloadLifecycle.isActive() && connected && volume == expected && matchesBound(target);
+        }
     }
 
     boolean writeRawPacket(byte[] packet) {
@@ -915,6 +945,9 @@ final class HostControlSession {
         boolean wasReadback = commands.opened();
         synchronized (stateLock) {
             connected = true;
+            if (spatialClient != null) {
+                volume = new HostAdaptiveVolume(this, address, ioHandler, context.getSystemService(AudioManager.class), spatialClient);
+            }
         }
         listener.onConnectionChanged(true, wasReadback);
         listener.onStateChanged();
@@ -926,6 +959,7 @@ final class HostControlSession {
         commands.disconnected(preserve -> {
             preserved[0] = preserve;
             synchronized (stateLock) {
+                volume = null;
                 connected = false;
                 boolean keepRefresh = preserve && refreshUntil > SystemClock.elapsedRealtime();
                 if (!keepRefresh) {
@@ -954,6 +988,16 @@ final class HostControlSession {
         }
         Event event = Aacp.INSTANCE.decode(packet);
         if (event == null) return false;
+
+        if (event instanceof Event.AdaptiveVolume target) {
+            HostAdaptiveVolume current = volume;
+            if (current != null) current.event(target);
+            return false;
+        }
+        if (event instanceof Event.VolumeDrc drc) {
+            DiagnosticLog.i("HyperPods-Audio", "Volume DRC version=" + drc.getVersion() + " mode=" + drc.getMode());
+            return false;
+        }
 
         if (event instanceof Event.Information info) {
             synchronized (stateLock) {
@@ -986,6 +1030,8 @@ final class HostControlSession {
             synchronized (stateLock) {
                 pendingNow = pendingIds.contains(id);
             }
+            HostAdaptiveVolume current = volume;
+            if (current != null && (id == HostAdaptiveVolume.PERSONALIZED || id == SmartRoutingCodec.OWNS_CONNECTION_ID)) current.event(ctrl);
             listener.onControlSetting(id, values, pendingNow);
             listener.onControlEvent(ctrl);
             flushDeferredControlIfReady();

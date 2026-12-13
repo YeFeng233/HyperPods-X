@@ -313,6 +313,12 @@ final class HubHost extends Binder implements ScanEngine.Listener, Advertisement
             @Override public boolean writeAacp(byte[] packet) {
                 return host.controlSession != null && host.controlSession.writeRawPacket(packet);
             }
+            @Override public void beginVolumeClaim() {
+                if (host.controlSession != null) host.controlSession.beginVolumeClaim();
+            }
+            @Override public void confirmVolumeSource() {
+                if (host.controlSession != null) host.controlSession.confirmVolumeSource();
+            }
             @Override public boolean enqueueAnc(int mode) {
                 return host.controlSession != null && host.controlSession.enqueuePanelCommand("anc", mode);
             }

@@ -29,6 +29,7 @@ import android.os.Parcel;
 import android.os.Process;
 import android.os.RemoteException;
 import android.os.SystemClock;
+import com.hyper.podsrx.protocol.AdaptiveVolumePolicy;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
@@ -47,7 +48,6 @@ final class SpatialHost extends Binder {
     private static final int CONNECTION_POLICY_ALLOWED = 100;
     private static final long AVRCP_SYNC_DELAY_MS = 350;
     private static final long PLAYING_SYNC_DELAY_MS = 200;
-    private static final long AVRCP_NUDGE_RESTORE_MS = 80;
     private static final long AVRCP_MUTE_RETRY_MS = 250;
     private static final int AVRCP_MUTE_MAX_RETRIES = 6;
 
@@ -82,6 +82,9 @@ final class SpatialHost extends Binder {
     private volatile boolean closed;
     private volatile Object avrcpService;
     private boolean avrcpReady;
+    private boolean volumeRelinquished;
+    private int lastAvrcpRequest = -1;
+    private long lastAvrcpSent;
     private boolean pendingVolumeSync;
     private int volumeSyncEpoch;
     private volatile int audioGateMode = SpatialWire.GATE_ALLOW;
@@ -290,6 +293,9 @@ final class SpatialHost extends Binder {
             BluetoothAudioNative.setEnabled(false);
             stopTracking();
             audioGateMode = SpatialWire.GATE_ALLOW;
+            cancelAvrcpVolumeSync();
+            volumeRelinquished = false;
+            avrcpReady = pendingVolumeSync = false;
             address = target;
             attempted = "";
             fixed = preferences.getBoolean(BluetoothAudioWire.FIXED_PREFERENCE + ":" + address, false);
@@ -467,7 +473,7 @@ final class SpatialHost extends Binder {
             response.putBoolean(BluetoothAudioWire.EXTRA_PLAYBACK_ACTIVE, playbackActive);
             return response;
         }
-        if (operation != SpatialWire.POSE) refresh();
+        if (operation != SpatialWire.POSE && operation != SpatialWire.VOLUME) refresh();
         String target = request.getString("address", "");
         if (address.isEmpty() || !address.equalsIgnoreCase(target)) {
             return status(false, R.string.hook_bound_earbuds_only);
@@ -492,6 +498,7 @@ final class SpatialHost extends Binder {
             startTracking(token);
             return status(true, 0);
         }
+        if (operation == SpatialWire.VOLUME) return onVolumeRequest(request);
         if (operation == SpatialWire.AUDIO_ROUTE) {
             boolean connect = request.getBoolean("connect", true);
             boolean ok = setAudioRoute(target, connect);
@@ -621,6 +628,16 @@ final class SpatialHost extends Binder {
         scheduleAvrcpVolumeSync(device, AVRCP_SYNC_DELAY_MS);
     }
 
+    synchronized void onAvrcpReported(Object service, int raw) {
+        if (closed || !ReloadLifecycle.isActive() || service != avrcpService || raw < 0 || raw > 127
+                || volumeRelinquished || !hasMediaRoute() || lastAvrcpRequest < 0) return;
+        long age = SystemClock.elapsedRealtime() - lastAvrcpSent;
+        if (age <= 1000) {
+            DiagnosticLog.i(TAG, "AVRCP report=" + raw + " requested=" + lastAvrcpRequest + " ageMs=" + age);
+        }
+        lastAvrcpRequest = -1;
+    }
+
     private synchronized void onRouteBroadcast(Intent intent) {
         refresh();
         if (closed || !ReloadLifecycle.isActive() || intent == null || address.isEmpty()) return;
@@ -651,6 +668,7 @@ final class SpatialHost extends Binder {
                 scheduleAvrcpVolumeSync(device, PLAYING_SYNC_DELAY_MS);
             }
         } else if (BluetoothDevice.ACTION_ACL_DISCONNECTED.equals(action) && matches) {
+            volumeRelinquished = false;
             audioGateMode = SpatialWire.GATE_ALLOW;
             pendingVolumeSync = false;
             avrcpReady = false;
@@ -659,6 +677,7 @@ final class SpatialHost extends Binder {
     }
 
     private synchronized void cancelAvrcpVolumeSync() {
+        lastAvrcpRequest = -1;
         volumeSyncEpoch++;
     }
 
@@ -672,8 +691,8 @@ final class SpatialHost extends Binder {
     private synchronized void performAvrcpVolumeSync(
             BluetoothDevice device, int epoch, int scheduledVolume, int retriesLeft) {
         if (closed || !ReloadLifecycle.isActive() || epoch != volumeSyncEpoch) return;
-        if (!isBoundDeviceActive(device)) return;
-        if (audio.isStreamMute(AudioManager.STREAM_MUSIC)) {
+        if (volumeRelinquished || audioGateMode != SpatialWire.GATE_ALLOW || !isBoundDeviceActive(device)) return;
+        if (!hasMediaRoute() || audio.isStreamMute(AudioManager.STREAM_MUSIC)) {
             if (retriesLeft > 0) {
                 main.postDelayed(
                     () -> performAvrcpVolumeSync(device, epoch, scheduledVolume, retriesLeft - 1),
@@ -685,22 +704,88 @@ final class SpatialHost extends Binder {
         if (scheduledVolume >= 0 && current != scheduledVolume) return;
         int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
         if (max <= 0) return;
-        int nudge = computeNudgeVolume(current, max);
-        if (nudge != current) {
-            if (!sendAvrcpVolume(device, nudge)) return;
-            main.postDelayed(() -> finishAvrcpVolumeSync(device, epoch, max), AVRCP_NUDGE_RESTORE_MS);
-        } else {
-            sendAvrcpVolume(device, current);
+        if (current > 0 && sendAvrcpVolume(device, current, Math.round(current * 127f / max))) {
+            DiagnosticLog.i(TAG, "Resynced AVRCP absolute volume index=" + current + "/" + max);
         }
     }
 
-    private synchronized void finishAvrcpVolumeSync(BluetoothDevice device, int epoch, int max) {
-        if (closed || !ReloadLifecycle.isActive() || epoch != volumeSyncEpoch) return;
-        if (!isBoundDeviceActive(device)) return;
-        int target = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
-        if (sendAvrcpVolume(device, target)) {
-            DiagnosticLog.i(TAG, "Resynced AVRCP absolute volume index=" + target + "/" + max);
+    private boolean hasMediaRoute() {
+        try {
+            return audio.getMode() == AudioManager.MODE_NORMAL && SpatialOutputPreference.isBoundMediaOutput(audio, address);
+        } catch (RuntimeException unavailable) {
+            return false;
         }
+    }
+
+    private Bundle onVolumeRequest(Bundle request) {
+        BluetoothDevice device = adapter.getRemoteDevice(address);
+        if (!config.getBoolean("enabled", false) || !address.equalsIgnoreCase(config.getString("address", ""))) {
+            return status(false, 0);
+        }
+        if (request.containsKey("owned")) {
+            volumeRelinquished = !request.getBoolean("owned");
+            cancelAvrcpVolumeSync();
+            pendingVolumeSync = !volumeRelinquished;
+            if (pendingVolumeSync && avrcpReady) scheduleAvrcpVolumeSync(device, PLAYING_SYNC_DELAY_MS);
+            return status(true, 0);
+        }
+        long age = SystemClock.elapsedRealtime() - request.getLong("received");
+        int media = request.getInt("media", -1), call = request.getInt("call", -1);
+        if (volumeRelinquished || age < 0 || age >= AdaptiveVolumePolicy.TARGET_TTL_MS
+                || media < 0 || media > 100 || call < 0 || call > 100 || audio.isVolumeFixed()) return status(false, 0);
+        boolean phone = HostAdaptiveVolume.isCallOutput(audio, address);
+        if (audioGateMode != SpatialWire.GATE_ALLOW || (!phone && (!isBoundDeviceActive(device) || !hasMediaRoute()))) {
+            return retryVolume();
+        }
+        int stream = phone ? AudioManager.STREAM_VOICE_CALL : AudioManager.STREAM_MUSIC;
+        int max = audio.getStreamMaxVolume(stream);
+        int before = audio.getStreamVolume(stream);
+        if (max <= 0 || before == 0 || audio.isStreamMute(stream)) return retryVolume();
+        int index;
+        if (phone) {
+            index = Math.max(audio.getStreamMinVolume(stream), Math.round(call * max / 100f));
+            if (before != index) audio.setStreamVolume(stream, index, 0);
+        } else {
+            Object service = avrcpService != null ? avrcpService : resolveAvrcpTargetService();
+            if (!supportsAbsolute(service, device)) return retryVolume();
+            int raw = AdaptiveVolumePolicy.absolute(media);
+            index = AdaptiveVolumePolicy.mediaIndex(raw, max);
+            if (before != index) {
+                try {
+                    // Use the same per-device path as an accessory change. This also updates
+                    // Android's per-headset cache and prevents a second outgoing AVRCP write.
+                    Object manager = findField(service.getClass(), "mVolumeManager").get(service);
+                    findMethod(manager.getClass(), "setVolume", BluetoothDevice.class, int.class)
+                        .invoke(manager, device, raw);
+                } catch (ReflectiveOperationException | RuntimeException error) {
+                    DiagnosticLog.w(TAG, "Adaptive volume unavailable", error);
+                    return status(false, 0);
+                }
+            }
+            // Only echo an accepted index. AudioService may clamp or refuse a change.
+            if (audio.getStreamVolume(stream) == index && isBoundDeviceActive(device) && hasMediaRoute()
+                    && (index == 0 ? raw == 0 : !audio.isStreamMute(stream))) {
+                cancelAvrcpVolumeSync();
+                pendingVolumeSync = false;
+                if (!sendAvrcpVolume(device, index, raw)) {
+                    DiagnosticLog.w(TAG, "AVRCP target not delivered to service", null);
+                }
+            }
+        }
+        int after = audio.getStreamVolume(stream);
+        Bundle reply = status(true, 0);
+        reply.putInt("category", phone ? AdaptiveVolumePolicy.CALL : AdaptiveVolumePolicy.MEDIA);
+        reply.putInt("before", before);
+        reply.putInt("after", after);
+        reply.putBoolean("accepted", index == after);
+        DiagnosticLog.i(TAG, "Adaptive volume stream=" + stream + " index=" + before + "->" + after + "/" + max);
+        return reply;
+    }
+
+    private Bundle retryVolume() {
+        Bundle reply = status(false, 0);
+        reply.putBoolean("retry", true);
+        return reply;
     }
 
     private boolean isBoundDeviceActive(BluetoothDevice device) {
@@ -714,34 +799,51 @@ final class SpatialHost extends Binder {
         }
     }
 
-    private static int computeNudgeVolume(int current, int max) {
-        int step = Math.max(1, (int) Math.ceil(max / 127.0));
-        int currentAvrcp = Math.round(current * 127f / max);
-        int lower = Math.max(0, current - step);
-        if (lower != current && Math.round(lower * 127f / max) != currentAvrcp) return lower;
-        int higher = Math.min(max, current + step);
-        if (higher != current && Math.round(higher * 127f / max) != currentAvrcp) return higher;
-        return current;
-    }
-
-    private boolean sendAvrcpVolume(BluetoothDevice device, int deviceVolume) {
-        Object service = avrcpService != null ? avrcpService : resolveAvrcpTargetService();
+    private boolean supportsAbsolute(Object service, BluetoothDevice device) {
         if (service == null) return false;
         try {
-            Object volumeManager = findField(service.getClass(), "mVolumeManager").get(service);
-            if (volumeManager != null) {
-                findMethod(volumeManager.getClass(), "sendVolumeChanged", BluetoothDevice.class, int.class)
-                    .invoke(volumeManager, device, deviceVolume);
-                return true;
-            }
-        } catch (ReflectiveOperationException | RuntimeException ignored) {}
+            return Boolean.TRUE.equals(findMethod(service.getClass(), "getAbsoluteVolumeSupported", BluetoothDevice.class)
+                .invoke(service, device));
+        } catch (NoSuchMethodException unavailable) {
+            return avrcpReady;
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            return false;
+        }
+    }
+
+    private boolean sendAvrcpVolume(BluetoothDevice device, int index, int raw) {
+        Object service = avrcpService != null ? avrcpService : resolveAvrcpTargetService();
+        if (!supportsAbsolute(service, device)) return false;
         try {
-            findMethod(service.getClass(), "sendVolumeChanged", int.class).invoke(service, deviceVolume);
+            boolean exact = dispatchAvrcpVolume(service, device, index, raw);
+            lastAvrcpRequest = exact ? raw : -1;
+            lastAvrcpSent = SystemClock.elapsedRealtime();
             return true;
         } catch (ReflectiveOperationException | RuntimeException error) {
             DiagnosticLog.w(TAG, "AVRCP volume resync failed", error);
             return false;
         }
+    }
+
+    /** Returns true for a raw AVRCP write, false for a system-index fallback. */
+    static boolean dispatchAvrcpVolume(Object service, BluetoothDevice device, int index, int raw)
+            throws ReflectiveOperationException {
+        try {
+            // The manager deduplicates by cached index, even after a source switch.
+            Object sender = findField(service.getClass(), "mNativeInterface").get(service);
+            findMethod(sender.getClass(), "sendVolumeChanged", BluetoothDevice.class, int.class)
+                .invoke(sender, device, raw);
+            return true;
+        } catch (NoSuchFieldException | NoSuchMethodException | IllegalAccessException ignored) {}
+        try {
+            findMethod(service.getClass(), "sendVolumeChangedNotStoreVolume", BluetoothDevice.class, int.class)
+                .invoke(service, device, index);
+        } catch (NoSuchMethodException | IllegalAccessException unavailable) {
+            Object manager = findField(service.getClass(), "mVolumeManager").get(service);
+            findMethod(manager.getClass(), "sendVolumeChanged", BluetoothDevice.class, int.class)
+                .invoke(manager, device, index);
+        }
+        return false;
     }
 
     private Object resolveAvrcpTargetService() {
